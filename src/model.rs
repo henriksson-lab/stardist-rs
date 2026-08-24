@@ -5953,6 +5953,7 @@ pub mod candle {
 
     #[derive(Clone, Debug)]
     pub struct StarDist2D {
+        #[module(skip)]
         pub config: crate::Config2D,
         pub pre_pool_convs: Vec<CandleConv2d>,
         pub pre_pool_pools: Vec<[usize; 2]>,
@@ -5975,6 +5976,7 @@ pub mod candle {
 
     #[derive(Clone, Debug)]
     pub struct StarDist3D {
+        #[module(skip)]
         pub config: crate::Config3D,
         pub initial_7: Option<CandleConv3d>,
         pub initial_3: Option<CandleConv3d>,
@@ -7359,17 +7361,16 @@ pub mod candle {
 
 #[cfg(feature = "burn")]
 pub mod burn {
-    use ::burn::module::{AutodiffModule, Module, Param};
+    use ::burn::module::{Module, Param};
     use ::burn::nn::conv::{Conv2d, Conv2dConfig, Conv3d, Conv3dConfig};
     use ::burn::nn::interpolate::{Interpolate2d, Interpolate2dConfig, InterpolateMode};
     use ::burn::nn::pool::{MaxPool2d, MaxPool2dConfig};
     use ::burn::nn::{PaddingConfig2d, PaddingConfig3d};
-    use ::burn::optim::{GradientsParams, LearningRate, Optimizer};
+    use ::burn::optim::{GradientsParams, LearningRate, ModuleOptimizer};
     use ::burn::prelude::*;
-    use ::burn::record::DefaultRecorder;
+    use ::burn::store::ModuleRecord;
     use ::burn::tensor::TensorData;
     use ::burn::tensor::activation::{relu, sigmoid, softmax};
-    use ::burn::tensor::backend::AutodiffBackend;
     use ::burn::tensor::ops::PadMode as BurnPadMode;
     use std::io::Write;
     use std::path::PathBuf;
@@ -7423,103 +7424,105 @@ pub mod burn {
         #[error(transparent)]
         Data(#[from] crate::StarDistDataError),
         #[error(transparent)]
-        Recorder(#[from] ::burn::record::RecorderError),
+        Recorder(#[from] ::burn::store::RecordError),
         #[error(transparent)]
         Io(#[from] std::io::Error),
     }
 
     #[derive(Module, Debug)]
-    pub struct Unet2DLevel<B: Backend> {
-        pub convs: Vec<Conv2d<B>>,
+    pub struct Unet2DLevel {
+        pub convs: Vec<Conv2d>,
         pub pool: MaxPool2d,
     }
 
     #[derive(Module, Debug)]
-    pub struct Unet2DUpLevel<B: Backend> {
+    pub struct Unet2DUpLevel {
         pub upsample: Interpolate2d,
-        pub convs: Vec<Conv2d<B>>,
+        pub convs: Vec<Conv2d>,
     }
 
     #[derive(Module, Debug)]
-    pub struct Resnet3DBlock<B: Backend> {
-        pub convs: Vec<Conv3d<B>>,
-        pub shortcut: Option<Conv3d<B>>,
+    pub struct Resnet3DBlock {
+        pub convs: Vec<Conv3d>,
+        pub shortcut: Option<Conv3d>,
         pub pool: [usize; 3],
     }
 
     #[derive(Module, Debug)]
-    pub struct Unet3DLevel<B: Backend> {
-        pub convs: Vec<Conv3d<B>>,
+    pub struct Unet3DLevel {
+        pub convs: Vec<Conv3d>,
         pub pool: [usize; 3],
     }
 
     #[derive(Module, Debug)]
-    pub struct Unet3DUpLevel<B: Backend> {
-        pub convs: Vec<Conv3d<B>>,
+    pub struct Unet3DUpLevel {
+        pub convs: Vec<Conv3d>,
         pub pool: [usize; 3],
     }
 
     #[derive(Module, Debug)]
-    pub struct StarDist2D<B: Backend> {
+    pub struct StarDist2D {
+        #[module(skip)]
         pub config: crate::Config2D,
-        pub pre_pool_convs: Vec<Conv2d<B>>,
+        pub pre_pool_convs: Vec<Conv2d>,
         pub pre_pool_pools: Vec<MaxPool2d>,
-        pub down_levels: Vec<Unet2DLevel<B>>,
-        pub middle_convs: Vec<Conv2d<B>>,
-        pub up_levels: Vec<Unet2DUpLevel<B>>,
-        pub features: Option<Conv2d<B>>,
-        pub prob: Conv2d<B>,
-        pub dist: Conv2d<B>,
-        pub features_class: Option<Conv2d<B>>,
-        pub prob_class: Option<Conv2d<B>>,
+        pub down_levels: Vec<Unet2DLevel>,
+        pub middle_convs: Vec<Conv2d>,
+        pub up_levels: Vec<Unet2DUpLevel>,
+        pub features: Option<Conv2d>,
+        pub prob: Conv2d,
+        pub dist: Conv2d,
+        pub features_class: Option<Conv2d>,
+        pub prob_class: Option<Conv2d>,
     }
 
     #[derive(Clone, Debug)]
-    pub struct StarDist2DOutputs<B: Backend> {
-        pub prob: Tensor<B, 4>,
-        pub dist: Tensor<B, 4>,
-        pub prob_class: Option<Tensor<B, 4>>,
+    pub struct StarDist2DOutputs {
+        pub prob: Tensor<4>,
+        pub dist: Tensor<4>,
+        pub prob_class: Option<Tensor<4>>,
     }
 
     #[derive(Module, Debug)]
-    pub struct StarDist3D<B: Backend> {
+    pub struct StarDist3D {
+        #[module(skip)]
         pub config: crate::config::Config3D,
-        pub initial_7: Option<Conv3d<B>>,
-        pub initial_3: Option<Conv3d<B>>,
-        pub resnet_blocks: Vec<Resnet3DBlock<B>>,
-        pub unet_pre_pool_convs: Vec<Conv3d<B>>,
+        pub initial_7: Option<Conv3d>,
+        pub initial_3: Option<Conv3d>,
+        pub resnet_blocks: Vec<Resnet3DBlock>,
+        pub unet_pre_pool_convs: Vec<Conv3d>,
         pub unet_pre_pool_pools: Vec<[usize; 3]>,
-        pub unet_down_levels: Vec<Unet3DLevel<B>>,
-        pub unet_middle_convs: Vec<Conv3d<B>>,
-        pub unet_up_levels: Vec<Unet3DUpLevel<B>>,
-        pub features: Option<Conv3d<B>>,
-        pub prob: Conv3d<B>,
-        pub dist: Conv3d<B>,
-        pub features_class: Option<Conv3d<B>>,
-        pub prob_class: Option<Conv3d<B>>,
+        pub unet_down_levels: Vec<Unet3DLevel>,
+        pub unet_middle_convs: Vec<Conv3d>,
+        pub unet_up_levels: Vec<Unet3DUpLevel>,
+        pub features: Option<Conv3d>,
+        pub prob: Conv3d,
+        pub dist: Conv3d,
+        pub features_class: Option<Conv3d>,
+        pub prob_class: Option<Conv3d>,
     }
 
     #[derive(Clone, Debug)]
-    pub struct StarDist3DOutputs<B: Backend> {
-        pub prob: Tensor<B, 5>,
-        pub dist: Tensor<B, 5>,
-        pub prob_class: Option<Tensor<B, 5>>,
+    pub struct StarDist3DOutputs {
+        pub prob: Tensor<5>,
+        pub dist: Tensor<5>,
+        pub prob_class: Option<Tensor<5>>,
     }
 
     #[derive(Clone, Debug)]
-    pub struct StarDistData2DBatchTensors<B: Backend> {
-        pub x: Tensor<B, 4>,
-        pub prob: Tensor<B, 4>,
-        pub dist: Tensor<B, 4>,
-        pub prob_class: Option<Tensor<B, 4>>,
+    pub struct StarDistData2DBatchTensors {
+        pub x: Tensor<4>,
+        pub prob: Tensor<4>,
+        pub dist: Tensor<4>,
+        pub prob_class: Option<Tensor<4>>,
     }
 
     #[derive(Clone, Debug)]
-    pub struct StarDistData3DBatchTensors<B: Backend> {
-        pub x: Tensor<B, 5>,
-        pub prob: Tensor<B, 5>,
-        pub dist: Tensor<B, 5>,
-        pub prob_class: Option<Tensor<B, 5>>,
+    pub struct StarDistData3DBatchTensors {
+        pub x: Tensor<5>,
+        pub prob: Tensor<5>,
+        pub dist: Tensor<5>,
+        pub prob_class: Option<Tensor<5>>,
     }
 
     #[derive(Clone, Debug, PartialEq)]
@@ -7877,10 +7880,10 @@ pub mod burn {
         Ok(event_path.display().to_string())
     }
 
-    pub fn stardist_data2d_batch_to_tensors<B: Backend>(
+    pub fn stardist_data2d_batch_to_tensors(
         batch: &crate::StarDistData2DBatch,
-        device: &B::Device,
-    ) -> Result<StarDistData2DBatchTensors<B>, BurnTrainError> {
+        device: &Device,
+    ) -> Result<StarDistData2DBatchTensors, BurnTrainError> {
         let [batch_n, height, width, channels] = batch.x_shape;
         if batch.x.len() != batch_n * height * width * channels {
             return Err(BurnTrainError::ShapeMismatch);
@@ -7949,7 +7952,7 @@ pub mod burn {
                     }
                 }
             }
-            Some(Tensor::<B, 4>::from_data(
+            Some(Tensor::<4>::from_data(
                 TensorData::new(values, [class_batch, class_c, class_h, class_w]),
                 device,
             ))
@@ -7961,15 +7964,15 @@ pub mod burn {
         };
 
         Ok(StarDistData2DBatchTensors {
-            x: Tensor::<B, 4>::from_data(
+            x: Tensor::<4>::from_data(
                 TensorData::new(x, [batch_n, channels, height, width]),
                 device,
             ),
-            prob: Tensor::<B, 4>::from_data(
+            prob: Tensor::<4>::from_data(
                 TensorData::new(prob, [prob_batch, 1, prob_h, prob_w]),
                 device,
             ),
-            dist: Tensor::<B, 4>::from_data(
+            dist: Tensor::<4>::from_data(
                 TensorData::new(dist, [dist_batch, dist_c, dist_h, dist_w]),
                 device,
             ),
@@ -7977,10 +7980,10 @@ pub mod burn {
         })
     }
 
-    pub fn stardist_data3d_batch_to_tensors<B: Backend>(
+    pub fn stardist_data3d_batch_to_tensors(
         batch: &crate::StarDistData3DBatch,
-        device: &B::Device,
-    ) -> Result<StarDistData3DBatchTensors<B>, BurnTrainError> {
+        device: &Device,
+    ) -> Result<StarDistData3DBatchTensors, BurnTrainError> {
         let [batch_n, depth, height, width, channels] = batch.x_shape;
         if batch.x.len() != batch_n * depth * height * width * channels {
             return Err(BurnTrainError::ShapeMismatch);
@@ -8068,7 +8071,7 @@ pub mod burn {
                     }
                 }
             }
-            Some(Tensor::<B, 5>::from_data(
+            Some(Tensor::<5>::from_data(
                 TensorData::new(values, [class_batch, class_c, class_d, class_h, class_w]),
                 device,
             ))
@@ -8080,15 +8083,15 @@ pub mod burn {
         };
 
         Ok(StarDistData3DBatchTensors {
-            x: Tensor::<B, 5>::from_data(
+            x: Tensor::<5>::from_data(
                 TensorData::new(x, [batch_n, channels, depth, height, width]),
                 device,
             ),
-            prob: Tensor::<B, 5>::from_data(
+            prob: Tensor::<5>::from_data(
                 TensorData::new(prob, [prob_batch, 1, prob_d, prob_h, prob_w]),
                 device,
             ),
-            dist: Tensor::<B, 5>::from_data(
+            dist: Tensor::<5>::from_data(
                 TensorData::new(dist, [dist_batch, dist_c, dist_d, dist_h, dist_w]),
                 device,
             ),
@@ -8096,10 +8099,7 @@ pub mod burn {
         })
     }
 
-    pub fn prob_loss<B: Backend, const D: usize>(
-        y_true: Tensor<B, D>,
-        y_pred: Tensor<B, D>,
-    ) -> Tensor<B, 1> {
+    pub fn prob_loss<const D: usize>(y_true: Tensor<D>, y_pred: Tensor<D>) -> Tensor<1> {
         let eps = f32::EPSILON;
         let mask = y_true.clone().greater_equal_elem(0.0).float();
         let y_true = y_true.clamp(0.0, 1.0);
@@ -8114,14 +8114,14 @@ pub mod burn {
         loss / norm
     }
 
-    pub fn dist_loss<B: Backend, const D: usize>(
-        dist_true_mask: Tensor<B, D>,
-        dist_pred: Tensor<B, D>,
+    pub fn dist_loss<const D: usize>(
+        dist_true_mask: Tensor<D>,
+        dist_pred: Tensor<D>,
         n_rays: usize,
         penalty: crate::MaskedPenalty,
         reg_weight: f32,
         norm_by_mask: bool,
-    ) -> Tensor<B, 1> {
+    ) -> Tensor<1> {
         let eps = f32::EPSILON;
         let dist_true = dist_true_mask.clone().narrow(1, 0, n_rays);
         let dist_mask = dist_true_mask.narrow(1, n_rays, 1);
@@ -8144,13 +8144,13 @@ pub mod burn {
         }
     }
 
-    pub fn dist_loss_mae<B: Backend, const D: usize>(
-        dist_true_mask: Tensor<B, D>,
-        dist_pred: Tensor<B, D>,
+    pub fn dist_loss_mae<const D: usize>(
+        dist_true_mask: Tensor<D>,
+        dist_pred: Tensor<D>,
         n_rays: usize,
         reg_weight: f32,
         norm_by_mask: bool,
-    ) -> Tensor<B, 1> {
+    ) -> Tensor<1> {
         dist_loss(
             dist_true_mask,
             dist_pred,
@@ -8161,13 +8161,13 @@ pub mod burn {
         )
     }
 
-    pub fn dist_loss_mse<B: Backend, const D: usize>(
-        dist_true_mask: Tensor<B, D>,
-        dist_pred: Tensor<B, D>,
+    pub fn dist_loss_mse<const D: usize>(
+        dist_true_mask: Tensor<D>,
+        dist_pred: Tensor<D>,
         n_rays: usize,
         reg_weight: f32,
         norm_by_mask: bool,
-    ) -> Tensor<B, 1> {
+    ) -> Tensor<1> {
         dist_loss(
             dist_true_mask,
             dist_pred,
@@ -8178,12 +8178,12 @@ pub mod burn {
         )
     }
 
-    pub fn dist_loss_iou<B: Backend, const D: usize>(
-        dist_true_mask: Tensor<B, D>,
-        dist_pred: Tensor<B, D>,
+    pub fn dist_loss_iou<const D: usize>(
+        dist_true_mask: Tensor<D>,
+        dist_pred: Tensor<D>,
         n_rays: usize,
         norm_by_mask: bool,
-    ) -> Tensor<B, 1> {
+    ) -> Tensor<1> {
         let eps = f32::EPSILON;
         let dist_true = dist_true_mask.clone().narrow(1, 0, n_rays);
         let dist_mask = dist_true_mask.narrow(1, n_rays, 1);
@@ -8204,11 +8204,11 @@ pub mod burn {
         (dist_mask * raw_loss / norm_mask.expand(union.shape())).mean()
     }
 
-    pub fn weighted_categorical_crossentropy_loss<B: Backend, const D: usize>(
+    pub fn weighted_categorical_crossentropy_loss<const D: usize>(
         weights: &[f32],
-        y_true: Tensor<B, D>,
-        y_pred: Tensor<B, D>,
-    ) -> Result<Tensor<B, 1>, BurnTrainError> {
+        y_true: Tensor<D>,
+        y_pred: Tensor<D>,
+    ) -> Result<Tensor<1>, BurnTrainError> {
         let shape = y_true.dims();
         if D < 3 || y_pred.dims() != shape {
             return Err(BurnTrainError::ShapeMismatch);
@@ -8226,8 +8226,7 @@ pub mod burn {
             let channel = (i / spatial_stride) % channels;
             weight_values.push(weights[channel]);
         }
-        let weight_tensor =
-            Tensor::<B, D>::from_data(TensorData::new(weight_values, shape), &device);
+        let weight_tensor = Tensor::<D>::from_data(TensorData::new(weight_values, shape), &device);
         let mask = y_true.clone().greater_equal_elem(0.0).float();
         let pred_sum = y_pred.clone().add_scalar(eps).sum_dim(1);
         let pred_sum = pred_sum.expand(shape);
@@ -8238,13 +8237,13 @@ pub mod burn {
             .mean())
     }
 
-    pub fn stardist_2d_loss<B: Backend>(
-        outputs: StarDist2DOutputs<B>,
-        prob_true: Tensor<B, 4>,
-        dist_true_mask: Tensor<B, 4>,
-        prob_class_true: Option<Tensor<B, 4>>,
+    pub fn stardist_2d_loss(
+        outputs: StarDist2DOutputs,
+        prob_true: Tensor<4>,
+        dist_true_mask: Tensor<4>,
+        prob_class_true: Option<Tensor<4>>,
         config: &crate::Config2D,
-    ) -> Result<Tensor<B, 1>, BurnTrainError> {
+    ) -> Result<Tensor<1>, BurnTrainError> {
         if config.train_loss_weights.len() < 2 {
             return Err(BurnTrainError::InvalidLossWeights);
         }
@@ -8291,13 +8290,13 @@ pub mod burn {
         }
     }
 
-    pub fn stardist_3d_loss<B: Backend>(
-        outputs: StarDist3DOutputs<B>,
-        prob_true: Tensor<B, 5>,
-        dist_true_mask: Tensor<B, 5>,
-        prob_class_true: Option<Tensor<B, 5>>,
+    pub fn stardist_3d_loss(
+        outputs: StarDist3DOutputs,
+        prob_true: Tensor<5>,
+        dist_true_mask: Tensor<5>,
+        prob_class_true: Option<Tensor<5>>,
         config: &crate::Config3D,
-    ) -> Result<Tensor<B, 1>, BurnTrainError> {
+    ) -> Result<Tensor<1>, BurnTrainError> {
         if config.train_loss_weights.len() < 2 {
             return Err(BurnTrainError::InvalidLossWeights);
         }
@@ -8344,17 +8343,35 @@ pub mod burn {
         }
     }
 
-    pub fn stardist_2d_train_step<B, O>(
-        model: StarDist2D<B>,
-        optimizer: &mut O,
-        batch: StarDistData2DBatchTensors<B>,
+    /// Write a module's parameters to `path`, creating the directory if needed.
+    ///
+    /// burn 0.21's `Recorder::record` made the parent directory; the burnpack
+    /// writer that replaced it in 0.22 does not, and a checkpoint config that
+    /// names a directory training is expected to produce is the normal case.
+    fn save_checkpoint<M: Module, P: AsRef<std::path::Path>>(
+        model: M,
+        path: P,
+    ) -> Result<(), ::burn::store::RecordError> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    ::burn::store::RecordError::Io(format!(
+                        "cannot create '{}': {error}",
+                        parent.display()
+                    ))
+                })?;
+            }
+        }
+        model.into_record().save(path)
+    }
+
+    pub fn stardist_2d_train_step(
+        model: StarDist2D,
+        optimizer: &mut ModuleOptimizer,
+        batch: StarDistData2DBatchTensors,
         learning_rate: LearningRate,
-    ) -> Result<(StarDist2D<B>, Tensor<B, 1>), BurnTrainError>
-    where
-        B: AutodiffBackend,
-        StarDist2D<B>: AutodiffModule<B>,
-        O: Optimizer<StarDist2D<B>, B>,
-    {
+    ) -> Result<(StarDist2D, Tensor<1>), BurnTrainError> {
         let config = model.config.clone();
         let outputs = model.forward(batch.x);
         let loss = stardist_2d_loss(outputs, batch.prob, batch.dist, batch.prob_class, &config)?;
@@ -8363,17 +8380,12 @@ pub mod burn {
         Ok((model, loss))
     }
 
-    pub fn stardist_3d_train_step<B, O>(
-        model: StarDist3D<B>,
-        optimizer: &mut O,
-        batch: StarDistData3DBatchTensors<B>,
+    pub fn stardist_3d_train_step(
+        model: StarDist3D,
+        optimizer: &mut ModuleOptimizer,
+        batch: StarDistData3DBatchTensors,
         learning_rate: LearningRate,
-    ) -> Result<(StarDist3D<B>, Tensor<B, 1>), BurnTrainError>
-    where
-        B: AutodiffBackend,
-        StarDist3D<B>: AutodiffModule<B>,
-        O: Optimizer<StarDist3D<B>, B>,
-    {
+    ) -> Result<(StarDist3D, Tensor<1>), BurnTrainError> {
         let config = model.config.clone();
         let outputs = model.forward(batch.x);
         let loss = stardist_3d_loss(outputs, batch.prob, batch.dist, batch.prob_class, &config)?;
@@ -8382,23 +8394,21 @@ pub mod burn {
         Ok((model, loss))
     }
 
-    pub fn stardist_2d_fit_batches<B, O>(
-        mut model: StarDist2D<B>,
-        optimizer: &mut O,
-        train_batches: &[StarDistData2DBatchTensors<B>],
-        validation_batch: Option<StarDistData2DBatchTensors<B>>,
+    pub fn stardist_2d_fit_batches(
+        mut model: StarDist2D,
+        optimizer: &mut ModuleOptimizer,
+        train_batches: &[StarDistData2DBatchTensors],
+        validation_batch: Option<StarDistData2DBatchTensors>,
         epochs: usize,
         steps_per_epoch: usize,
         learning_rate: LearningRate,
-        device: &B::Device,
+        device: &Device,
         checkpoint: Option<StarDistBurnCheckpointConfig>,
         tensorboard: Option<StarDistBurnTensorBoardConfig>,
-    ) -> Result<(StarDist2D<B>, StarDistBurnTrainHistory), BurnTrainError>
-    where
-        B: AutodiffBackend,
-        StarDist2D<B>: AutodiffModule<B>,
-        O: Optimizer<StarDist2D<B>, B>,
-    {
+    ) -> Result<(StarDist2D, StarDistBurnTrainHistory), BurnTrainError> {
+        // burn 0.22 loads a record without a device — the module carries its own —
+        // but the parameter stays so this keeps the shape of its `_fit_images` sibling.
+        let _ = device;
         if train_batches.is_empty() {
             return Err(BurnTrainError::EmptyTrainingBatches);
         }
@@ -8423,7 +8433,6 @@ pub mod burn {
         } else {
             None
         };
-        let recorder = DefaultRecorder::new();
         let mut best_loss = f32::INFINITY;
         let mut reduce_lr = model
             .config
@@ -8480,16 +8489,16 @@ pub mod burn {
                 if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss) {
                     if val_loss < best_loss {
                         best_loss = val_loss;
-                        model.clone().save_file(best, &recorder)?;
+                        save_checkpoint(model.clone(), best)?;
                         let mut path = PathBuf::from(best);
-                        path.set_extension("mpk");
+                        path.set_extension("bpk");
                         history.checkpoint_files.push(path.display().to_string());
                     }
                 }
                 if let Some(epoch) = &checkpoint.epoch {
-                    model.clone().save_file(epoch, &recorder)?;
+                    save_checkpoint(model.clone(), epoch)?;
                     let mut path = PathBuf::from(epoch);
-                    path.set_extension("mpk");
+                    path.set_extension("bpk");
                     history.checkpoint_files.push(path.display().to_string());
                 }
             }
@@ -8509,14 +8518,14 @@ pub mod burn {
         }
         if let Some(checkpoint) = &checkpoint {
             if let Some(last) = &checkpoint.last {
-                model.clone().save_file(last, &recorder)?;
+                save_checkpoint(model.clone(), last)?;
                 let mut path = PathBuf::from(last);
-                path.set_extension("mpk");
+                path.set_extension("bpk");
                 history.checkpoint_files.push(path.display().to_string());
             }
             if let Some(best) = &checkpoint.best {
                 if best_loss.is_finite() {
-                    model = model.load_file(best, &recorder, device)?;
+                    model = model.load_record(ModuleRecord::load(best)?);
                 }
             }
         }
@@ -8533,23 +8542,21 @@ pub mod burn {
         Ok((model, history))
     }
 
-    pub fn stardist_3d_fit_batches<B, O>(
-        mut model: StarDist3D<B>,
-        optimizer: &mut O,
-        train_batches: &[StarDistData3DBatchTensors<B>],
-        validation_batch: Option<StarDistData3DBatchTensors<B>>,
+    pub fn stardist_3d_fit_batches(
+        mut model: StarDist3D,
+        optimizer: &mut ModuleOptimizer,
+        train_batches: &[StarDistData3DBatchTensors],
+        validation_batch: Option<StarDistData3DBatchTensors>,
         epochs: usize,
         steps_per_epoch: usize,
         learning_rate: LearningRate,
-        device: &B::Device,
+        device: &Device,
         checkpoint: Option<StarDistBurnCheckpointConfig>,
         tensorboard: Option<StarDistBurnTensorBoardConfig>,
-    ) -> Result<(StarDist3D<B>, StarDistBurnTrainHistory), BurnTrainError>
-    where
-        B: AutodiffBackend,
-        StarDist3D<B>: AutodiffModule<B>,
-        O: Optimizer<StarDist3D<B>, B>,
-    {
+    ) -> Result<(StarDist3D, StarDistBurnTrainHistory), BurnTrainError> {
+        // burn 0.22 loads a record without a device — the module carries its own —
+        // but the parameter stays so this keeps the shape of its `_fit_images` sibling.
+        let _ = device;
         if train_batches.is_empty() {
             return Err(BurnTrainError::EmptyTrainingBatches);
         }
@@ -8574,7 +8581,6 @@ pub mod burn {
         } else {
             None
         };
-        let recorder = DefaultRecorder::new();
         let mut best_loss = f32::INFINITY;
         let mut reduce_lr = model
             .config
@@ -8631,16 +8637,16 @@ pub mod burn {
                 if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss) {
                     if val_loss < best_loss {
                         best_loss = val_loss;
-                        model.clone().save_file(best, &recorder)?;
+                        save_checkpoint(model.clone(), best)?;
                         let mut path = PathBuf::from(best);
-                        path.set_extension("mpk");
+                        path.set_extension("bpk");
                         history.checkpoint_files.push(path.display().to_string());
                     }
                 }
                 if let Some(epoch) = &checkpoint.epoch {
-                    model.clone().save_file(epoch, &recorder)?;
+                    save_checkpoint(model.clone(), epoch)?;
                     let mut path = PathBuf::from(epoch);
-                    path.set_extension("mpk");
+                    path.set_extension("bpk");
                     history.checkpoint_files.push(path.display().to_string());
                 }
             }
@@ -8660,14 +8666,14 @@ pub mod burn {
         }
         if let Some(checkpoint) = &checkpoint {
             if let Some(last) = &checkpoint.last {
-                model.clone().save_file(last, &recorder)?;
+                save_checkpoint(model.clone(), last)?;
                 let mut path = PathBuf::from(last);
-                path.set_extension("mpk");
+                path.set_extension("bpk");
                 history.checkpoint_files.push(path.display().to_string());
             }
             if let Some(best) = &checkpoint.best {
                 if best_loss.is_finite() {
-                    model = model.load_file(best, &recorder, device)?;
+                    model = model.load_record(ModuleRecord::load(best)?);
                 }
             }
         }
@@ -8684,9 +8690,9 @@ pub mod burn {
         Ok((model, history))
     }
 
-    pub fn stardist_2d_fit_images<B, O>(
-        mut model: StarDist2D<B>,
-        optimizer: &mut O,
+    pub fn stardist_2d_fit_images(
+        mut model: StarDist2D,
+        optimizer: &mut ModuleOptimizer,
         mut data_train: crate::StarDistData2D,
         x_images: &[&[f32]],
         x_shapes: &[[usize; 3]],
@@ -8704,16 +8710,11 @@ pub mod burn {
         steps_per_epoch: usize,
         batch_size: usize,
         learning_rate: LearningRate,
-        device: &B::Device,
+        device: &Device,
         seed: u64,
         checkpoint: Option<StarDistBurnCheckpointConfig>,
         tensorboard: Option<StarDistBurnTensorBoardConfig>,
-    ) -> Result<(StarDist2D<B>, StarDistBurnTrainHistory), BurnTrainError>
-    where
-        B: AutodiffBackend,
-        StarDist2D<B>: AutodiffModule<B>,
-        O: Optimizer<StarDist2D<B>, B>,
-    {
+    ) -> Result<(StarDist2D, StarDistBurnTrainHistory), BurnTrainError> {
         if x_images.is_empty()
             || x_images.len() != y_images.len()
             || x_shapes.len() != x_images.len()
@@ -8799,7 +8800,6 @@ pub mod burn {
         } else {
             None
         };
-        let recorder = DefaultRecorder::new();
         let mut best_loss = f32::INFINITY;
         let mut reduce_lr = model
             .config
@@ -8875,16 +8875,16 @@ pub mod burn {
                 if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss) {
                     if val_loss < best_loss {
                         best_loss = val_loss;
-                        model.clone().save_file(best, &recorder)?;
+                        save_checkpoint(model.clone(), best)?;
                         let mut path = PathBuf::from(best);
-                        path.set_extension("mpk");
+                        path.set_extension("bpk");
                         history.checkpoint_files.push(path.display().to_string());
                     }
                 }
                 if let Some(epoch) = &checkpoint.epoch {
-                    model.clone().save_file(epoch, &recorder)?;
+                    save_checkpoint(model.clone(), epoch)?;
                     let mut path = PathBuf::from(epoch);
-                    path.set_extension("mpk");
+                    path.set_extension("bpk");
                     history.checkpoint_files.push(path.display().to_string());
                 }
             }
@@ -8904,14 +8904,14 @@ pub mod burn {
         }
         if let Some(checkpoint) = &checkpoint {
             if let Some(last) = &checkpoint.last {
-                model.clone().save_file(last, &recorder)?;
+                save_checkpoint(model.clone(), last)?;
                 let mut path = PathBuf::from(last);
-                path.set_extension("mpk");
+                path.set_extension("bpk");
                 history.checkpoint_files.push(path.display().to_string());
             }
             if let Some(best) = &checkpoint.best {
                 if best_loss.is_finite() {
-                    model = model.load_file(best, &recorder, device)?;
+                    model = model.load_record(ModuleRecord::load(best)?);
                 }
             }
         }
@@ -8940,9 +8940,9 @@ pub mod burn {
         Ok((model, history))
     }
 
-    pub fn stardist_3d_fit_images<B, O>(
-        mut model: StarDist3D<B>,
-        optimizer: &mut O,
+    pub fn stardist_3d_fit_images(
+        mut model: StarDist3D,
+        optimizer: &mut ModuleOptimizer,
         mut data_train: crate::StarDistData3D,
         x_images: &[&[f32]],
         x_shapes: &[[usize; 4]],
@@ -8960,16 +8960,11 @@ pub mod burn {
         steps_per_epoch: usize,
         batch_size: usize,
         learning_rate: LearningRate,
-        device: &B::Device,
+        device: &Device,
         seed: u64,
         checkpoint: Option<StarDistBurnCheckpointConfig>,
         tensorboard: Option<StarDistBurnTensorBoardConfig>,
-    ) -> Result<(StarDist3D<B>, StarDistBurnTrainHistory), BurnTrainError>
-    where
-        B: AutodiffBackend,
-        StarDist3D<B>: AutodiffModule<B>,
-        O: Optimizer<StarDist3D<B>, B>,
-    {
+    ) -> Result<(StarDist3D, StarDistBurnTrainHistory), BurnTrainError> {
         if x_images.is_empty()
             || x_images.len() != y_images.len()
             || x_shapes.len() != x_images.len()
@@ -9060,7 +9055,6 @@ pub mod burn {
         } else {
             None
         };
-        let recorder = DefaultRecorder::new();
         let mut best_loss = f32::INFINITY;
         let mut reduce_lr = model
             .config
@@ -9136,16 +9130,16 @@ pub mod burn {
                 if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss) {
                     if val_loss < best_loss {
                         best_loss = val_loss;
-                        model.clone().save_file(best, &recorder)?;
+                        save_checkpoint(model.clone(), best)?;
                         let mut path = PathBuf::from(best);
-                        path.set_extension("mpk");
+                        path.set_extension("bpk");
                         history.checkpoint_files.push(path.display().to_string());
                     }
                 }
                 if let Some(epoch) = &checkpoint.epoch {
-                    model.clone().save_file(epoch, &recorder)?;
+                    save_checkpoint(model.clone(), epoch)?;
                     let mut path = PathBuf::from(epoch);
-                    path.set_extension("mpk");
+                    path.set_extension("bpk");
                     history.checkpoint_files.push(path.display().to_string());
                 }
             }
@@ -9165,14 +9159,14 @@ pub mod burn {
         }
         if let Some(checkpoint) = &checkpoint {
             if let Some(last) = &checkpoint.last {
-                model.clone().save_file(last, &recorder)?;
+                save_checkpoint(model.clone(), last)?;
                 let mut path = PathBuf::from(last);
-                path.set_extension("mpk");
+                path.set_extension("bpk");
                 history.checkpoint_files.push(path.display().to_string());
             }
             if let Some(best) = &checkpoint.best {
                 if best_loss.is_finite() {
-                    model = model.load_file(best, &recorder, device)?;
+                    model = model.load_record(ModuleRecord::load(best)?);
                 }
             }
         }
@@ -9201,15 +9195,12 @@ pub mod burn {
         Ok((model, history))
     }
 
-    impl<B: Backend> StarDist2D<B> {
-        pub fn init(config: crate::Config2D, device: &B::Device) -> Self {
+    impl StarDist2D {
+        pub fn init(config: crate::Config2D, device: &Device) -> Self {
             Self::try_init(config, device).expect("unsupported Burn StarDist2D config")
         }
 
-        pub fn try_init(
-            config: crate::Config2D,
-            device: &B::Device,
-        ) -> Result<Self, BurnBuildError> {
+        pub fn try_init(config: crate::Config2D, device: &Device) -> Result<Self, BurnBuildError> {
             if config.backbone != "unet" {
                 return Err(BurnBuildError::UnsupportedBackbone(config.backbone.clone()));
             }
@@ -9373,7 +9364,7 @@ pub mod burn {
             })
         }
 
-        pub fn forward(&self, input: Tensor<B, 4>) -> StarDist2DOutputs<B> {
+        pub fn forward(&self, input: Tensor<4>) -> StarDist2DOutputs {
             let mut layer = input;
             let mut conv_index = 0usize;
             for pool in &self.pre_pool_pools {
@@ -9429,7 +9420,7 @@ pub mod burn {
         pub fn load_keras_weights(
             mut self,
             weights: &crate::KerasWeights,
-            device: &B::Device,
+            device: &Device,
         ) -> Result<Self, BurnWeightError> {
             let mut channels = self.config.n_channel_in;
             let mut auto_conv_index = 1usize;
@@ -9606,14 +9597,14 @@ pub mod burn {
         }
     }
 
-    impl<B: Backend> StarDist3D<B> {
-        pub fn init(config: crate::config::Config3D, device: &B::Device) -> Self {
+    impl StarDist3D {
+        pub fn init(config: crate::config::Config3D, device: &Device) -> Self {
             Self::try_init(config, device).expect("unsupported Burn StarDist3D config")
         }
 
         pub fn try_init(
             config: crate::config::Config3D,
-            device: &B::Device,
+            device: &Device,
         ) -> Result<Self, BurnBuildError> {
             if config.backbone == "unet" {
                 return Self::try_init_unet(config, device);
@@ -9759,7 +9750,7 @@ pub mod burn {
 
         fn try_init_unet(
             config: crate::config::Config3D,
-            device: &B::Device,
+            device: &Device,
         ) -> Result<Self, BurnBuildError> {
             let mut pooled = [1usize, 1, 1];
             let mut channels = config.n_channel_in;
@@ -9924,7 +9915,7 @@ pub mod burn {
             })
         }
 
-        pub fn forward(&self, input: Tensor<B, 5>) -> StarDist3DOutputs<B> {
+        pub fn forward(&self, input: Tensor<5>) -> StarDist3DOutputs {
             let layer_base = if self.config.backbone == "unet" {
                 let mut layer = input;
                 let mut conv_index = 0usize;
@@ -10011,7 +10002,7 @@ pub mod burn {
         pub fn load_keras_weights(
             mut self,
             weights: &crate::KerasWeights,
-            device: &B::Device,
+            device: &Device,
         ) -> Result<Self, BurnWeightError> {
             if self.config.backbone == "unet" {
                 let mut channels = self.config.n_channel_in;
@@ -10322,11 +10313,11 @@ pub mod burn {
         unet_channels(config.unet_n_filter_base, 0)
     }
 
-    fn conv3d_same_for_stride<B: Backend>(
-        layer: Tensor<B, 5>,
+    fn conv3d_same_for_stride(
+        layer: Tensor<5>,
         stride: [usize; 3],
         kernel: [usize; 3],
-    ) -> Tensor<B, 5> {
+    ) -> Tensor<5> {
         if stride == [1, 1, 1] {
             return layer;
         }
@@ -10349,7 +10340,7 @@ pub mod burn {
         )
     }
 
-    fn max_pool3d_valid<B: Backend>(layer: Tensor<B, 5>, pool: [usize; 3]) -> Tensor<B, 5> {
+    fn max_pool3d_valid(layer: Tensor<5>, pool: [usize; 3]) -> Tensor<5> {
         if pool == [1, 1, 1] {
             return layer;
         }
@@ -10367,19 +10358,19 @@ pub mod burn {
             .reshape([batch, channels, out_depth, out_height, out_width])
     }
 
-    fn upsample3d_nearest<B: Backend>(layer: Tensor<B, 5>, scale: [usize; 3]) -> Tensor<B, 5> {
+    fn upsample3d_nearest(layer: Tensor<5>, scale: [usize; 3]) -> Tensor<5> {
         layer
             .repeat_dim(2, scale[0])
             .repeat_dim(3, scale[1])
             .repeat_dim(4, scale[2])
     }
 
-    fn load_conv2d<B: Backend>(
-        layer: &mut Conv2d<B>,
+    fn load_conv2d(
+        layer: &mut Conv2d,
         weights: &crate::KerasWeights,
         prefix: &str,
         expected_kernel_shape: [usize; 4],
-        device: &B::Device,
+        device: &Device,
     ) -> Result<(), BurnWeightError> {
         let kernel_name = format!("{prefix}/kernel:0");
         let kernel = weights
@@ -10392,7 +10383,7 @@ pub mod burn {
                 actual: kernel.shape.clone(),
             });
         }
-        layer.weight = Param::from_tensor(Tensor::<B, 4>::from_data(
+        layer.weight = Param::from_tensor(Tensor::<4>::from_data(
             TensorData::new(kernel.values.clone(), expected_kernel_shape),
             device,
         ));
@@ -10408,19 +10399,19 @@ pub mod burn {
                 actual: bias.shape.clone(),
             });
         }
-        layer.bias = Some(Param::from_tensor(Tensor::<B, 1>::from_data(
+        layer.bias = Some(Param::from_tensor(Tensor::<1>::from_data(
             TensorData::new(bias.values.clone(), [expected_kernel_shape[0]]),
             device,
         )));
         Ok(())
     }
 
-    fn load_conv3d<B: Backend>(
-        layer: &mut Conv3d<B>,
+    fn load_conv3d(
+        layer: &mut Conv3d,
         weights: &crate::KerasWeights,
         prefix: &str,
         expected_kernel_shape: [usize; 5],
-        device: &B::Device,
+        device: &Device,
     ) -> Result<(), BurnWeightError> {
         let kernel_name = format!("{prefix}/kernel:0");
         let kernel = weights
@@ -10433,7 +10424,7 @@ pub mod burn {
                 actual: kernel.shape.clone(),
             });
         }
-        layer.weight = Param::from_tensor(Tensor::<B, 5>::from_data(
+        layer.weight = Param::from_tensor(Tensor::<5>::from_data(
             TensorData::new(kernel.values.clone(), expected_kernel_shape),
             device,
         ));
@@ -10449,7 +10440,7 @@ pub mod burn {
                 actual: bias.shape.clone(),
             });
         }
-        layer.bias = Some(Param::from_tensor(Tensor::<B, 1>::from_data(
+        layer.bias = Some(Param::from_tensor(Tensor::<1>::from_data(
             TensorData::new(bias.values.clone(), [expected_kernel_shape[0]]),
             device,
         )));
@@ -11869,13 +11860,12 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_prob_loss_masks_negative_targets() {
-        type B = ::burn::backend::Flex;
-        let device = Default::default();
-        let y_true = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let device = ::burn::prelude::Device::default();
+        let y_true = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(vec![1.0, 0.0, -1.0, 1.0], [1, 1, 2, 2]),
             &device,
         );
-        let y_pred = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let y_pred = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(vec![0.8, 0.2, 0.9, 0.4], [1, 1, 2, 2]),
             &device,
         );
@@ -11888,13 +11878,12 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_dist_loss_uses_last_channel_as_mask() {
-        type B = ::burn::backend::Flex;
-        let device = Default::default();
-        let dist_true_mask = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let device = ::burn::prelude::Device::default();
+        let dist_true_mask = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(vec![1.0, 3.0, 2.0, 4.0, 1.0, 0.0], [1, 3, 1, 2]),
             &device,
         );
-        let dist_pred = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let dist_pred = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(vec![1.5, 10.0, 1.0, 20.0], [1, 2, 1, 2]),
             &device,
         );
@@ -11906,13 +11895,12 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_weighted_categorical_crossentropy_masks_negative_targets() {
-        type B = ::burn::backend::Flex;
-        let device = Default::default();
-        let y_true = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let device = ::burn::prelude::Device::default();
+        let y_true = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(vec![1.0, -1.0, 0.0, -1.0], [1, 2, 1, 2]),
             &device,
         );
-        let y_pred = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let y_pred = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(vec![0.25, 0.5, 0.75, 0.5], [1, 2, 1, 2]),
             &device,
         );
@@ -11927,8 +11915,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_2d_stardist_loss_includes_multiclass_component() {
-        type B = ::burn::backend::Flex;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default();
         let mut config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         config.n_rays = 1;
@@ -11937,29 +11924,29 @@ mod tests {
         config.train_class_weights = vec![1.0, 1.0];
         config.train_background_reg = 0.0;
 
-        let outputs = burn::StarDist2DOutputs::<B> {
-            prob: ::burn::tensor::Tensor::<B, 4>::from_data(
+        let outputs = burn::StarDist2DOutputs {
+            prob: ::burn::tensor::Tensor::<4>::from_data(
                 ::burn::tensor::TensorData::new(vec![0.5], [1, 1, 1, 1]),
                 &device,
             ),
-            dist: ::burn::tensor::Tensor::<B, 4>::from_data(
+            dist: ::burn::tensor::Tensor::<4>::from_data(
                 ::burn::tensor::TensorData::new(vec![1.0], [1, 1, 1, 1]),
                 &device,
             ),
-            prob_class: Some(::burn::tensor::Tensor::<B, 4>::from_data(
+            prob_class: Some(::burn::tensor::Tensor::<4>::from_data(
                 ::burn::tensor::TensorData::new(vec![0.25, 0.75], [1, 2, 1, 1]),
                 &device,
             )),
         };
-        let prob_true = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let prob_true = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(vec![1.0], [1, 1, 1, 1]),
             &device,
         );
-        let dist_true_mask = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let dist_true_mask = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(vec![2.0, 1.0], [1, 2, 1, 1]),
             &device,
         );
-        let prob_class_true = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let prob_class_true = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(vec![1.0, 0.0], [1, 2, 1, 1]),
             &device,
         );
@@ -11981,8 +11968,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_2d_model_adds_multiclass_head_when_configured() {
-        type B = ::burn::backend::Flex;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default();
         let mut config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         config.n_classes = Some(2);
@@ -11990,8 +11976,8 @@ mod tests {
         config.train_loss_weights = vec![1.0, 0.2, 1.0];
         config.train_class_weights = vec![1.0, 1.0, 1.0];
 
-        let model = burn::StarDist2D::<B>::init(config, &device);
-        let input = ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 64, 64], &device);
+        let model = burn::StarDist2D::init(config, &device);
+        let input = ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device);
         let outputs = model.forward(input);
         assert_eq!(outputs.prob.dims(), [1, 1, 32, 32]);
         assert_eq!(outputs.dist.dims(), [1, 32, 32, 32]);
@@ -12001,22 +11987,21 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_2d_train_step_runs_backward_and_optimizer_update() {
-        type B = ::burn::backend::Autodiff<::burn::backend::Flex>;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default().autodiff();
         let mut config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         config.train_dist_loss = "mae".to_string();
         config.train_loss_weights = vec![1.0, 0.2];
         config.train_background_reg = 0.0;
 
-        let model = burn::StarDist2D::<B>::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device);
         let batch = burn::StarDistData2DBatchTensors {
-            x: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 64, 64], &device),
-            prob: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 32, 32], &device),
-            dist: ::burn::tensor::Tensor::<B, 4>::ones([1, config.n_rays + 1, 32, 32], &device),
+            x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
+            prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
+            dist: ::burn::tensor::Tensor::<4>::ones([1, config.n_rays + 1, 32, 32], &device),
             prob_class: None,
         };
-        let mut optimizer = ::burn::optim::AdamConfig::new().init::<B, burn::StarDist2D<B>>();
+        let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (model, loss) =
             burn::stardist_2d_train_step(model, &mut optimizer, batch, 1e-4).unwrap();
@@ -12024,10 +12009,7 @@ mod tests {
         let loss = loss.as_slice::<f32>().unwrap()[0];
         assert!(loss.is_finite(), "{loss}");
 
-        let outputs = model.forward(::burn::tensor::Tensor::<B, 4>::zeros(
-            [1, 1, 64, 64],
-            &device,
-        ));
+        let outputs = model.forward(::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device));
         assert_eq!(outputs.prob.dims(), [1, 1, 32, 32]);
         assert_eq!(outputs.dist.dims(), [1, 32, 32, 32]);
     }
@@ -12035,23 +12017,22 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_2d_fit_batches_records_epoch_and_validation_losses() {
-        type B = ::burn::backend::Autodiff<::burn::backend::Flex>;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default().autodiff();
         let mut config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         config.train_dist_loss = "mae".to_string();
         config.train_loss_weights = vec![1.0, 0.2];
         config.train_background_reg = 0.0;
 
-        let model = burn::StarDist2D::<B>::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device);
         let batch = burn::StarDistData2DBatchTensors {
-            x: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 64, 64], &device),
-            prob: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 32, 32], &device),
-            dist: ::burn::tensor::Tensor::<B, 4>::ones([1, config.n_rays + 1, 32, 32], &device),
+            x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
+            prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
+            dist: ::burn::tensor::Tensor::<4>::ones([1, config.n_rays + 1, 32, 32], &device),
             prob_class: None,
         };
         let validation_batch = batch.clone();
-        let mut optimizer = ::burn::optim::AdamConfig::new().init::<B, burn::StarDist2D<B>>();
+        let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_2d_fit_batches(
             model,
@@ -12079,8 +12060,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_2d_fit_batches_reduces_learning_rate_on_plateau() {
-        type B = ::burn::backend::Autodiff<::burn::backend::Flex>;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default().autodiff();
         let mut config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         config.train_dist_loss = "mae".to_string();
@@ -12091,15 +12071,15 @@ mod tests {
         reduce_lr.patience = 1;
         reduce_lr.min_delta = f32::MAX;
 
-        let model = burn::StarDist2D::<B>::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device);
         let batch = burn::StarDistData2DBatchTensors {
-            x: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 64, 64], &device),
-            prob: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 32, 32], &device),
-            dist: ::burn::tensor::Tensor::<B, 4>::ones([1, config.n_rays + 1, 32, 32], &device),
+            x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
+            prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
+            dist: ::burn::tensor::Tensor::<4>::ones([1, config.n_rays + 1, 32, 32], &device),
             prob_class: None,
         };
         let validation_batch = batch.clone();
-        let mut optimizer = ::burn::optim::AdamConfig::new().init::<B, burn::StarDist2D<B>>();
+        let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_2d_fit_batches(
             model,
@@ -12124,8 +12104,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_2d_fit_batches_writes_burn_checkpoints() {
-        type B = ::burn::backend::Autodiff<::burn::backend::Flex>;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default().autodiff();
         let mut config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         config.train_dist_loss = "mae".to_string();
@@ -12141,19 +12120,19 @@ mod tests {
         let last = root.join("weights_last");
         for path in [&best, &epoch, &last] {
             let mut with_ext = path.clone();
-            with_ext.set_extension("mpk");
+            with_ext.set_extension("bpk");
             let _ = std::fs::remove_file(with_ext);
         }
 
-        let model = burn::StarDist2D::<B>::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device);
         let batch = burn::StarDistData2DBatchTensors {
-            x: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 64, 64], &device),
-            prob: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 32, 32], &device),
-            dist: ::burn::tensor::Tensor::<B, 4>::ones([1, config.n_rays + 1, 32, 32], &device),
+            x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
+            prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
+            dist: ::burn::tensor::Tensor::<4>::ones([1, config.n_rays + 1, 32, 32], &device),
             prob_class: None,
         };
         let validation_batch = batch.clone();
-        let mut optimizer = ::burn::optim::AdamConfig::new().init::<B, burn::StarDist2D<B>>();
+        let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_2d_fit_batches(
             model,
@@ -12179,7 +12158,7 @@ mod tests {
         }
         for path in [&best, &epoch, &last] {
             let mut with_ext = path.clone();
-            with_ext.set_extension("mpk");
+            with_ext.set_extension("bpk");
             let _ = std::fs::remove_file(with_ext);
         }
     }
@@ -12187,8 +12166,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_2d_fit_batches_writes_scalar_log_file() {
-        type B = ::burn::backend::Autodiff<::burn::backend::Flex>;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default().autodiff();
         let mut config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         config.train_dist_loss = "mae".to_string();
@@ -12213,15 +12191,15 @@ mod tests {
         }
         let _ = std::fs::remove_dir(&log_dir);
 
-        let model = burn::StarDist2D::<B>::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device);
         let batch = burn::StarDistData2DBatchTensors {
-            x: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 64, 64], &device),
-            prob: ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 32, 32], &device),
-            dist: ::burn::tensor::Tensor::<B, 4>::ones([1, config.n_rays + 1, 32, 32], &device),
+            x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
+            prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
+            dist: ::burn::tensor::Tensor::<4>::ones([1, config.n_rays + 1, 32, 32], &device),
             prob_class: None,
         };
         let validation_batch = batch.clone();
-        let mut optimizer = ::burn::optim::AdamConfig::new().init::<B, burn::StarDist2D<B>>();
+        let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_2d_fit_batches(
             model,
@@ -12261,8 +12239,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_2d_fit_images_trains_from_translated_data_generator() {
-        type B = ::burn::backend::Autodiff<::burn::backend::Flex>;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default().autodiff();
         let mut config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         config.train_patch_size = [64, 64];
@@ -12322,8 +12299,8 @@ mod tests {
         }
         let _ = std::fs::remove_dir(&image_dir);
         let _ = std::fs::remove_dir(&log_dir);
-        let model = burn::StarDist2D::<B>::init(config.clone(), &device);
-        let mut optimizer = ::burn::optim::AdamConfig::new().init::<B, burn::StarDist2D<B>>();
+        let model = burn::StarDist2D::init(config.clone(), &device);
+        let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_2d_fit_images(
             model,
@@ -12388,8 +12365,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_2d_fit_images_supports_shape_completion_batch_path() {
-        type B = ::burn::backend::Autodiff<::burn::backend::Flex>;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default().autodiff();
         let mut config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         config.train_patch_size = [64, 64];
@@ -12428,8 +12404,8 @@ mod tests {
                 Some(1),
             )
             .unwrap();
-        let model = burn::StarDist2D::<B>::init(config.clone(), &device);
-        let mut optimizer = ::burn::optim::AdamConfig::new().init::<B, burn::StarDist2D<B>>();
+        let model = burn::StarDist2D::init(config.clone(), &device);
+        let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_2d_fit_images(
             model,
@@ -12459,8 +12435,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_3d_model_adds_multiclass_head_when_configured() {
-        type B = ::burn::backend::Flex;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default();
         let mut config =
             crate::Config3D::from_json_file("assets/models/examples/3D_demo/config.json").unwrap();
         config.n_classes = Some(2);
@@ -12468,8 +12443,8 @@ mod tests {
         config.train_loss_weights = vec![1.0, 0.2, 1.0];
         config.train_class_weights = vec![1.0, 1.0, 1.0];
 
-        let model = burn::StarDist3D::<B>::init(config, &device);
-        let input = ::burn::tensor::Tensor::<B, 5>::zeros([1, 1, 8, 16, 16], &device);
+        let model = burn::StarDist3D::init(config, &device);
+        let input = ::burn::tensor::Tensor::<5>::zeros([1, 1, 8, 16, 16], &device);
         let outputs = model.forward(input);
         assert_eq!(outputs.prob.dims(), [1, 1, 8, 8, 8]);
         assert_eq!(outputs.dist.dims(), [1, 96, 8, 8, 8]);
@@ -12479,8 +12454,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn burn_3d_fit_images_trains_from_translated_data_generator() {
-        type B = ::burn::backend::Autodiff<::burn::backend::Flex>;
-        let device = Default::default();
+        let device = ::burn::prelude::Device::default().autodiff();
         let mut config =
             crate::Config3D::from_json_file("assets/models/examples/3D_demo/config.json").unwrap();
         config.train_patch_size = [8, 16, 16];
@@ -12542,8 +12516,8 @@ mod tests {
         }
         let _ = std::fs::remove_dir(&image_dir);
         let _ = std::fs::remove_dir(&log_dir);
-        let model = burn::StarDist3D::<B>::init(config.clone(), &device);
-        let mut optimizer = ::burn::optim::AdamConfig::new().init::<B, burn::StarDist3D<B>>();
+        let model = burn::StarDist3D::init(config.clone(), &device);
+        let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_3d_fit_images(
             model,
@@ -13026,7 +13000,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_2d_model_loads_keras_weights_and_runs_forward() {
-        type B = ::burn::backend::Flex;
 
         let weights_path = "stardist/models/examples/2D_demo/weights_best.h5";
         if !std::path::Path::new(weights_path).exists() {
@@ -13036,10 +13009,10 @@ mod tests {
         let config =
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
-        let model = burn::StarDist2D::<B>::init(config, &device)
+        let model = burn::StarDist2D::init(config, &device)
             .load_keras_weights(&weights, &device)
             .unwrap();
-        let input = ::burn::tensor::Tensor::<B, 4>::zeros([1, 1, 64, 64], &device);
+        let input = ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device);
         let outputs = model.forward(input);
         assert_eq!(outputs.prob.dims(), [1, 1, 32, 32]);
         assert_eq!(outputs.dist.dims(), [1, 32, 32, 32]);
@@ -13048,7 +13021,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_2d_model_matches_python_fixture_when_available() {
-        type B = ::burn::backend::Flex;
 
         let fixture_path = "tests/fixtures/2d_demo_inference.npz";
         let weights_path = "stardist/models/examples/2D_demo/weights_best.h5";
@@ -13064,10 +13036,10 @@ mod tests {
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_2d_inference_fixture(fixture_path).unwrap();
-        let model = burn::StarDist2D::<B>::init(config, &device)
+        let model = burn::StarDist2D::init(config, &device)
             .load_keras_weights(&weights, &device)
             .unwrap();
-        let input = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let input = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(fixture.input_nchw.values, [1, 1, 64, 64]),
             &device,
         );
@@ -13100,7 +13072,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_2d_model_matches_python_instances_fixture_when_available() {
-        type B = ::burn::backend::Flex;
 
         let fixture_path = "tests/fixtures/2d_demo_instances.npz";
         let weights_path = "stardist/models/examples/2D_demo/weights_best.h5";
@@ -13116,10 +13087,10 @@ mod tests {
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_2d_instances_fixture(fixture_path).unwrap();
-        let model = burn::StarDist2D::<B>::init(config.clone(), &device)
+        let model = burn::StarDist2D::init(config.clone(), &device)
             .load_keras_weights(&weights, &device)
             .unwrap();
-        let input = ::burn::tensor::Tensor::<B, 4>::from_data(
+        let input = ::burn::tensor::Tensor::<4>::from_data(
             ::burn::tensor::TensorData::new(fixture.input_nchw.values, [1, 1, 64, 64]),
             &device,
         );
@@ -13675,7 +13646,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_3d_model_loads_keras_weights_and_runs_forward() {
-        type B = ::burn::backend::Flex;
 
         let weights_path = "stardist/models/examples/3D_demo/weights_best.h5";
         if !std::path::Path::new(weights_path).exists() {
@@ -13685,10 +13655,10 @@ mod tests {
         let config =
             crate::Config3D::from_json_file("assets/models/examples/3D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
-        let model = burn::StarDist3D::<B>::init(config, &device)
+        let model = burn::StarDist3D::init(config, &device)
             .load_keras_weights(&weights, &device)
             .unwrap();
-        let input = ::burn::tensor::Tensor::<B, 5>::zeros([1, 1, 8, 16, 16], &device);
+        let input = ::burn::tensor::Tensor::<5>::zeros([1, 1, 8, 16, 16], &device);
         let outputs = model.forward(input);
         assert_eq!(outputs.prob.dims(), [1, 1, 8, 8, 8]);
         assert_eq!(outputs.dist.dims(), [1, 96, 8, 8, 8]);
@@ -13697,7 +13667,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_3d_model_matches_python_fixture_when_available() {
-        type B = ::burn::backend::Flex;
 
         let fixture_path = "tests/fixtures/3d_demo_inference.npz";
         let weights_path = "stardist/models/examples/3D_demo/weights_best.h5";
@@ -13713,10 +13682,10 @@ mod tests {
             crate::Config3D::from_json_file("assets/models/examples/3D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_3d_inference_fixture(fixture_path).unwrap();
-        let model = burn::StarDist3D::<B>::init(config, &device)
+        let model = burn::StarDist3D::init(config, &device)
             .load_keras_weights(&weights, &device)
             .unwrap();
-        let input = ::burn::tensor::Tensor::<B, 5>::from_data(
+        let input = ::burn::tensor::Tensor::<5>::from_data(
             ::burn::tensor::TensorData::new(fixture.input_ncdhw.values, [1, 1, 8, 16, 16]),
             &device,
         );
@@ -13749,7 +13718,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_3d_model_matches_python_instances_fixture_when_available() {
-        type B = ::burn::backend::Flex;
 
         let fixture_path = "tests/fixtures/3d_demo_instances.npz";
         let weights_path = "stardist/models/examples/3D_demo/weights_best.h5";
@@ -13765,10 +13733,10 @@ mod tests {
             crate::Config3D::from_json_file("assets/models/examples/3D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_3d_instances_fixture(fixture_path).unwrap();
-        let model = burn::StarDist3D::<B>::init(config.clone(), &device)
+        let model = burn::StarDist3D::init(config.clone(), &device)
             .load_keras_weights(&weights, &device)
             .unwrap();
-        let input = ::burn::tensor::Tensor::<B, 5>::from_data(
+        let input = ::burn::tensor::Tensor::<5>::from_data(
             ::burn::tensor::TensorData::new(fixture.input_ncdhw.values, [1, 1, 8, 16, 16]),
             &device,
         );

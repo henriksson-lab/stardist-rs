@@ -3,11 +3,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use burn::tensor::Tensor;
     use stardist_rs::{Config2D, model::burn::StarDist2D};
 
-    type B = burn::backend::Wgpu;
-
-    let device = burn::backend::wgpu::WgpuDevice::default();
+    let device = burn::prelude::Device::wgpu(burn::prelude::DeviceKind::DefaultDevice);
     let config = Config2D::from_json_file("assets/models/examples/2D_demo/config.json")?;
-    let model = StarDist2D::<B>::try_init(config, &device)?;
+    let model = StarDist2D::try_init(config, &device)?;
     #[cfg(feature = "hdf5")]
     let model = {
         let weights_path = std::path::Path::new("stardist/models/examples/2D_demo/weights_best.h5");
@@ -20,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             model
         }
     };
-    let input = Tensor::<B, 4>::zeros([1, 1, 64, 64], &device);
+    let input = Tensor::<4>::zeros([1, 1, 64, 64], &device);
     let outputs = model.forward(input);
 
     let prob_shape = outputs.prob.shape();

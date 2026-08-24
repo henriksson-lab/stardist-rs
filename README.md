@@ -82,7 +82,7 @@ By default, `stardist-rs` enables Burn CPU inference and pure-Rust HDF5 weight l
 ```toml
 [dependencies]
 stardist-rs = "0.1"
-burn = { version = "0.21", default-features = false, features = ["std", "train", "autodiff", "flex"] }
+burn = { version = "0.22.0-pre.2", default-features = false, features = ["std", "train", "autodiff", "flex"] }
 ```
 
 For Candle GPU inference instead:
@@ -159,12 +159,14 @@ driver directly. This checkout patches Candle through the
 `mahogny/candle` `stardist-integration` branch, which includes the Conv3d and
 CUDA sm75/Turing fixes needed for the local Quadro RTX 5000 benchmark.
 
-Representative local 2D results on `assets/data/images/img2d.tif`
-after switching 2D polygon clipping to `geo-clipper-pure-rs`:
+Representative local 2D results on `assets/data/images/img2d.tif`.
+The Burn CPU row was refreshed on 2026-08-23 with the local Burn
+`0.22.0-pre.2` fork; the Candle rows are retained from the
+`geo-clipper-pure-rs` comparison run:
 
 | Backend/device | Python raw inference | Rust raw inference | Raw speed | Python sparse predict | Rust sparse predict | Sparse speed | Python postprocess | Rust postprocess | Post speed | Python peak RSS | Rust peak RSS | RSS | Parity |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Burn CPU | 0.288 s | 0.460 s | 1.60x slower | 0.182 s | 0.487 s | 2.67x slower | 0.295 s | 0.048 s | 6.1x faster | 1202.2 MiB | 262.6 MiB | 4.6x lower | labels exact; raw max diff `2.289e-5` |
+| Burn CPU | 0.291 s | 0.435 s | 1.50x slower | 0.205 s | 0.462 s | 2.25x slower | 1.157 s | 0.054 s | 21.6x faster | 1226.0 MiB | 261.0 MiB | 4.7x lower | labels exact; raw max diff `2.289e-5` |
 | Candle CPU | 0.288 s | 0.695 s | 2.42x slower | 0.182 s | 0.662 s | 3.64x slower | 0.295 s | 0.049 s | 6.1x faster | 1202.2 MiB | 281.3 MiB | 4.3x lower | labels exact; raw max diff `2.289e-5` |
 | Candle CUDA, Quadro RTX 5000 sm75 | 0.288 s | 0.049 s | 5.9x faster | 0.182 s | 0.098 s | 1.9x faster | 0.295 s | 0.047 s | 6.3x faster | 1202.2 MiB | 361.1 MiB | 3.3x lower | labels exact; raw max diff `4.578e-5` |
 
@@ -172,13 +174,32 @@ For an end-to-end sparse prediction plus instance-label postprocess path:
 
 | Backend/device | Python total | Rust total | Total speed |
 | --- | ---: | ---: | ---: |
-| Burn CPU | 0.477 s | 0.535 s | 1.12x slower |
+| Burn CPU | 1.362 s | 0.516 s | 2.6x faster |
 | Candle CPU | 0.477 s | 0.710 s | 1.49x slower |
 | Candle CUDA, Quadro RTX 5000 sm75 | 0.477 s | 0.145 s | 3.3x faster |
 
 These timings include TensorFlow/Python and Burn/Flex CPU behavior on this
 machine. Treat them as translation diagnostics, not portable performance
 claims.
+
+The refreshed Burn CPU benchmark is slower than original StarDist for raw
+network inference and `predict_sparse` because the Burn/Flex CPU convolution
+path dominates the forward pass. A `perf record -g` run on
+`bench_burn_real_data 2d` attributed the largest samples to GEMM packing and
+FMA microkernels under `burn_flex::ops::conv::conv3d_impl`; Burn/Flex routes
+2D convolution through its generalized 3D im2col+GEMM implementation. Max-pool
+was visible but much smaller. Several Burn kernel/codegen experiments were
+rejected because they regressed this StarDist shape: raising the im2col tile
+size from 512 to 2048 increased raw inference to about 0.56 s and RSS to over
+400 MiB; extending the small-channel direct path to the first `1 -> 32`
+StarDist convolution increased raw inference to about 0.67 s; specializing the
+2D-expanded im2col loop increased raw inference to about 0.55-0.59 s; writing
+GEMM directly into the strided output tile increased raw inference to about
+0.59-0.61 s; storing flattened convolution weights in column-major GEMM layout
+to avoid repeated LHS packing increased raw inference to about 0.49-0.55 s and
+RSS to over 300 MiB; Burn/GEMM `x86-v4` and `target-cpu=native` builds did not
+improve the benchmark on the local Xeon Gold 6138. No regressing Burn kernel
+change is kept in this checkout.
 
 Representative local 3D results on `assets/data/images/img3d.tif`:
 
@@ -205,19 +226,17 @@ use burn::tensor::Tensor;
 use stardist_rs::{Config2D, model::burn as stardist_burn};
 use stardist_rs::weights::load_keras_hdf5_weights;
 
-type B = burn::backend::Flex;
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let device = Default::default();
 
     let config = Config2D::from_json_file("assets/models/examples/2D_demo/config.json")?;
     let weights = load_keras_hdf5_weights("path/to/weights_best.h5")?;
 
-    let model = stardist_burn::StarDist2D::<B>::init(config, &device)
+    let model = stardist_burn::StarDist2D::init(config, &device)
         .load_keras_weights(&weights, &device)?;
 
     // Replace this with normalized image pixels in NCHW order.
-    let image = Tensor::<B, 4>::zeros([1, 1, 64, 64], &device);
+    let image = Tensor::<4>::zeros([1, 1, 64, 64], &device);
     let outputs = model.forward(image);
 
     assert_eq!(outputs.prob.dims(), [1, 1, 32, 32]);
@@ -233,9 +252,9 @@ let config = stardist_rs::Config3D::from_json_file("assets/models/examples/3D_de
 let weights = stardist_rs::weights::load_keras_hdf5_weights(
     "path/to/3d_weights_best.h5",
 )?;
-let model = stardist_rs::model::burn::StarDist3D::<B>::init(config, &device)
+let model = stardist_rs::model::burn::StarDist3D::init(config, &device)
     .load_keras_weights(&weights, &device)?;
-let image = burn::tensor::Tensor::<B, 5>::zeros([1, 1, 8, 16, 16], &device);
+let image = burn::tensor::Tensor::<5>::zeros([1, 1, 8, 16, 16], &device);
 let outputs = model.forward(image);
 ```
 

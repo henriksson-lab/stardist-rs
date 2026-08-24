@@ -16,7 +16,6 @@ mod bench {
         weights::load_keras_hdf5_weights,
     };
 
-    type B = burn::backend::Flex;
 
     #[derive(Clone)]
     struct TensorFixture {
@@ -62,7 +61,7 @@ mod bench {
         let device = Default::default();
         let stardist = StarDist2D::from_model_dir("assets/models/examples/2D_demo")?;
         let config = stardist.config.clone();
-        let model = stardist_rs::model::burn::StarDist2D::<B>::init(config.clone(), &device)
+        let model = stardist_rs::model::burn::StarDist2D::init(config.clone(), &device)
             .load_keras_weights(
                 &load_keras_hdf5_weights(weights_path("2D_demo", "weights_best.h5"))?,
                 &device,
@@ -70,7 +69,7 @@ mod bench {
 
         let load_rss_kib = max_rss_kib();
         let tensor =
-            Tensor::<B, 4>::from_data(TensorData::new(input.values.clone(), input_shape), &device);
+            Tensor::<4>::from_data(TensorData::new(input.values.clone(), input_shape), &device);
         let started = Instant::now();
         let outputs = model.forward(tensor);
         let inference_seconds = started.elapsed().as_secs_f64();
@@ -166,7 +165,7 @@ mod bench {
         let device = Default::default();
         let stardist = StarDist3D::from_model_dir("assets/models/examples/3D_demo")?;
         let config = stardist.config.clone();
-        let model = stardist_rs::model::burn::StarDist3D::<B>::init(config.clone(), &device)
+        let model = stardist_rs::model::burn::StarDist3D::init(config.clone(), &device)
             .load_keras_weights(
                 &load_keras_hdf5_weights(weights_path("3D_demo", "weights_best.h5"))?,
                 &device,
@@ -174,7 +173,7 @@ mod bench {
 
         let load_rss_kib = max_rss_kib();
         let tensor =
-            Tensor::<B, 5>::from_data(TensorData::new(input.values.clone(), input_shape), &device);
+            Tensor::<5>::from_data(TensorData::new(input.values.clone(), input_shape), &device);
         let started = Instant::now();
         let outputs = model.forward(tensor);
         let inference_seconds = started.elapsed().as_secs_f64();
@@ -261,7 +260,7 @@ mod bench {
     }
 
     fn predict_direct_2d(
-        model: &stardist_rs::model::burn::StarDist2D<B>,
+        model: &stardist_rs::model::burn::StarDist2D,
         config: &stardist_rs::Config2D,
         x: &[f32],
         x_shape: &[usize],
@@ -280,7 +279,7 @@ mod bench {
         }
         let device = Default::default();
         let input =
-            Tensor::<B, 4>::from_data(TensorData::new(nchw, [1, 1, height, width]), &device);
+            Tensor::<4>::from_data(TensorData::new(nchw, [1, 1, height, width]), &device);
         let outputs = model.forward(input);
         let prob_data = outputs.prob.into_data();
         let dist_data = outputs.dist.into_data();
@@ -303,7 +302,7 @@ mod bench {
     }
 
     fn predict_direct_3d(
-        model: &stardist_rs::model::burn::StarDist3D<B>,
+        model: &stardist_rs::model::burn::StarDist3D,
         config: &stardist_rs::Config3D,
         x: &[f32],
         x_shape: &[usize],
@@ -325,7 +324,7 @@ mod bench {
             }
         }
         let device = Default::default();
-        let input = Tensor::<B, 5>::from_data(
+        let input = Tensor::<5>::from_data(
             TensorData::new(ncdhw, [1, 1, depth, height, width]),
             &device,
         );
