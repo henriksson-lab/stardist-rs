@@ -67,7 +67,7 @@ libc = "0.2"
 # Standardised on the fork at /home/mahogny/github/claude/burn, which carries
 # tracel-ai/burn#5400 (the fusion fix); published 0.22.0-pre.2 does not.
 burn = { path = "/home/mahogny/github/claude/burn/crates/burn" }
-candle-core = { git = "https://github.com/mahogny/candle.git", branch = "stardist-integration" }
-candle-kernels = { git = "https://github.com/mahogny/candle.git", branch = "stardist-integration" }
-candle-metal-kernels = { git = "https://github.com/mahogny/candle.git", branch = "stardist-integration" }
-candle-nn = { git = "https://github.com/mahogny/candle.git", branch = "stardist-integration" }
+candle-core = { git = "https://github.com/mahogny/candle.git", branch = "pr/stardist-candle-integration" }
+candle-kernels = { git = "https://github.com/mahogny/candle.git", branch = "pr/stardist-candle-integration" }
+candle-metal-kernels = { git = "https://github.com/mahogny/candle.git", branch = "pr/stardist-candle-integration" }
+candle-nn = { git = "https://github.com/mahogny/candle.git", branch = "pr/stardist-candle-integration" }

@@ -5953,7 +5953,6 @@ pub mod candle {
 
     #[derive(Clone, Debug)]
     pub struct StarDist2D {
-        #[module(skip)]
         pub config: crate::Config2D,
         pub pre_pool_convs: Vec<CandleConv2d>,
         pub pre_pool_pools: Vec<[usize; 2]>,
@@ -5976,7 +5975,6 @@ pub mod candle {
 
     #[derive(Clone, Debug)]
     pub struct StarDist3D {
-        #[module(skip)]
         pub config: crate::Config3D,
         pub initial_7: Option<CandleConv3d>,
         pub initial_3: Option<CandleConv3d>,
