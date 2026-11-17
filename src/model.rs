@@ -5966,6 +5966,123 @@ pub mod candle {
         pub prob_class: Option<CandleConv2d>,
     }
 
+    /// Spatial feature location in input-centre coordinates (YX).
+    /// Nearest-upsample stages have phase-dependent receptive-field hulls:
+    /// phase p gives [first,last] at output p; later cycles shift by period*stride.
+    #[derive(Clone, Debug, serde::Serialize)]
+    pub struct SpatialFeatureGeometry2D {
+        pub stride_yx: [usize; 2],
+        pub first_center_yx: [f64; 2],
+        pub receptive_field_spans_by_phase_yx: [Vec<[i64; 2]>; 2],
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct SpatialFeature2D {
+        pub name: String,
+        pub values: Tensor,
+        pub geometry: SpatialFeatureGeometry2D,
+    }
+
+    #[derive(Clone)]
+    struct SpatialTrace2D {
+        stride: [usize; 2],
+        first: [f64; 2],
+        period: [usize; 2],
+        spans: [std::rc::Rc<dyn Fn(i64) -> [i64; 2]>; 2],
+    }
+    fn cached_spatial_span(
+        f: impl Fn(i64) -> [i64; 2] + 'static,
+    ) -> std::rc::Rc<dyn Fn(i64) -> [i64; 2]> {
+        let cache = std::cell::RefCell::new(std::collections::BTreeMap::new());
+        std::rc::Rc::new(move |j| {
+            if let Some(v) = cache.borrow().get(&j).copied() {
+                return v;
+            }
+            let result = f(j);
+            cache.borrow_mut().insert(j, result);
+            result
+        })
+    }
+    impl SpatialTrace2D {
+        fn input() -> Self {
+            Self {
+                stride: [1; 2],
+                first: [0.; 2],
+                period: [1; 2],
+                spans: std::array::from_fn(|_| std::rc::Rc::new(|j| [j, j]) as _),
+            }
+        }
+        fn conv(&mut self, conv: &CandleConv2d) -> CandleResult<()> {
+            let (_, _, h, w) = conv.weight.dims4()?;
+            for (d, kernel) in [h, w].into_iter().enumerate() {
+                let old = self.spans[d].clone();
+                let stride = conv.config.stride as i64;
+                let padding = conv.config.padding as i64;
+                let dilation = conv.config.dilation as i64;
+                self.spans[d] = cached_spatial_span(move |j| {
+                    [
+                        old(j * stride - padding)[0],
+                        old(j * stride + dilation * (kernel as i64 - 1) - padding)[1],
+                    ]
+                });
+                self.first[d] += ((kernel - 1) as f64 * conv.config.dilation as f64 / 2.
+                    - conv.config.padding as f64)
+                    * self.stride[d] as f64;
+                self.stride[d] *= conv.config.stride;
+            }
+            Ok(())
+        }
+        fn pool(&mut self, pool: [usize; 2]) {
+            for (d, factor) in pool.into_iter().enumerate() {
+                let old = self.spans[d].clone();
+                let f = factor as i64;
+                self.spans[d] =
+                    cached_spatial_span(move |j| [old(j * f)[0], old(j * f + f - 1)[1]]);
+                self.first[d] += (factor - 1) as f64 * self.stride[d] as f64 / 2.;
+                self.stride[d] *= factor;
+            }
+        }
+        fn up(&mut self, pool: [usize; 2]) {
+            for (d, factor) in pool.into_iter().enumerate() {
+                let old = self.spans[d].clone();
+                let f = factor as i64;
+                self.spans[d] = cached_spatial_span(move |j| old(j.div_euclid(f)));
+                self.first[d] -= self.stride[d] as f64 * (factor - 1) as f64 / (2. * factor as f64);
+                self.stride[d] /= factor;
+                self.period[d] *= factor;
+            }
+        }
+        fn concat(&mut self, skip: Self) -> CandleResult<()> {
+            if self.stride != skip.stride
+                || (0..2).any(|d| (self.first[d] - skip.first[d]).abs() > 1e-9)
+            {
+                candle_core::bail!("spatial feature skip frames do not match")
+            }
+            for d in 0..2 {
+                let a = self.spans[d].clone();
+                let b = skip.spans[d].clone();
+                self.spans[d] =
+                    cached_spatial_span(move |j| [a(j)[0].min(b(j)[0]), a(j)[1].max(b(j)[1])]);
+            }
+            Ok(())
+        }
+        fn capture(&self, name: String, values: &Tensor) -> SpatialFeature2D {
+            SpatialFeature2D {
+                name,
+                values: values.clone(),
+                geometry: SpatialFeatureGeometry2D {
+                    stride_yx: self.stride,
+                    first_center_yx: self.first,
+                    receptive_field_spans_by_phase_yx: std::array::from_fn(|d| {
+                        (0..self.period[d])
+                            .map(|j| (self.spans[d])(j as i64))
+                            .collect()
+                    }),
+                },
+            }
+        }
+    }
+
     #[derive(Clone, Debug)]
     pub struct StarDist2DOutputs {
         pub prob: Tensor,
@@ -6179,43 +6296,110 @@ pub mod candle {
             })
         }
 
-        pub fn forward(&self, input: &Tensor) -> CandleResult<StarDist2DOutputs> {
+        /// Native-resolution detail, encoder skips, middle, decoder and final
+        /// post-U-Net features. Shares the exact default forward operators.
+        /// Tensors retain their autograd graph; this is not a detach/frozen API.
+        pub fn forward_spatial_features(
+            &self,
+            input: &Tensor,
+        ) -> CandleResult<Vec<SpatialFeature2D>> {
+            Ok(self.spatial_body(input, true)?.2)
+        }
+
+        fn spatial_body(
+            &self,
+            input: &Tensor,
+            capture: bool,
+        ) -> CandleResult<(Tensor, Tensor, Vec<SpatialFeature2D>)> {
             let mut layer = input.clone();
             let mut conv_index = 0usize;
-            for pool in &self.pre_pool_pools {
+            let mut trace = capture.then(SpatialTrace2D::input);
+            let mut saved = Vec::new();
+            for (index, pool) in self.pre_pool_pools.iter().enumerate() {
                 for _ in 0..self.config.unet_n_conv_per_depth {
                     layer = self.pre_pool_convs[conv_index].forward(&layer)?.relu()?;
+                    if let Some(t) = &mut trace {
+                        t.conv(&self.pre_pool_convs[conv_index])?;
+                    }
                     conv_index += 1;
+                }
+                if let Some(t) = &mut trace {
+                    saved.push(t.capture(format!("pre_pool_{index}"), &layer));
+                    t.pool(*pool);
                 }
                 layer = layer.max_pool2d((pool[0], pool[1]))?;
             }
 
             let mut skips = Vec::with_capacity(self.down_levels.len());
-            for level in &self.down_levels {
+            let mut skip_traces = Vec::new();
+            for (index, level) in self.down_levels.iter().enumerate() {
                 for conv in &level.convs {
                     layer = conv.forward(&layer)?.relu()?;
+                    if let Some(t) = &mut trace {
+                        t.conv(conv)?;
+                    }
                 }
                 skips.push(layer.clone());
+                if let Some(t) = &mut trace {
+                    saved.push(t.capture(format!("encoder_{index}"), &layer));
+                    skip_traces.push(t.clone());
+                    t.pool(level.pool);
+                }
                 layer = layer.max_pool2d((level.pool[0], level.pool[1]))?;
             }
             for conv in &self.middle_convs {
                 layer = conv.forward(&layer)?.relu()?;
+                if let Some(t) = &mut trace {
+                    t.conv(conv)?;
+                }
             }
-            for (up_level, skip) in self.up_levels.iter().zip(skips.into_iter().rev()) {
+            if let Some(t) = &trace {
+                saved.push(t.capture("middle".into(), &layer));
+            }
+            for (index, (up_level, skip)) in self
+                .up_levels
+                .iter()
+                .zip(skips.into_iter().rev())
+                .enumerate()
+            {
                 let (_batch, _channels, height, width) = layer.dims4()?;
                 layer = layer
                     .upsample_nearest2d(height * up_level.pool[0], width * up_level.pool[1])?;
                 layer = Tensor::cat(&[&layer, &skip], 1)?;
+                if let Some(t) = &mut trace {
+                    t.up(up_level.pool);
+                    t.concat(skip_traces.pop().expect("matching spatial skips"))?;
+                }
                 for conv in &up_level.convs {
                     layer = conv.forward(&layer)?.relu()?;
+                    if let Some(t) = &mut trace {
+                        t.conv(conv)?;
+                    }
+                }
+                if let Some(t) = &trace {
+                    saved.push(t.capture(format!("decoder_{index}"), &layer));
                 }
             }
 
             let unet_base = layer.clone();
             let features = match &self.features {
-                Some(features) => features.forward(&layer)?.relu()?,
+                Some(features) => {
+                    let result = features.forward(&layer)?.relu()?;
+                    if let Some(t) = &mut trace {
+                        t.conv(features)?;
+                    }
+                    result
+                }
                 None => layer,
             };
+            if let Some(t) = &trace {
+                saved.push(t.capture("features".into(), &features));
+            }
+            Ok((features, unet_base, saved))
+        }
+
+        pub fn forward(&self, input: &Tensor) -> CandleResult<StarDist2DOutputs> {
+            let (features, unet_base, _) = self.spatial_body(input, false)?;
             let prob = sigmoid(&self.prob.forward(&features)?)?;
             let dist = self.dist.forward(&features)?;
             let prob_class = match &self.prob_class {
