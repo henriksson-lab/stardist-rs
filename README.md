@@ -33,7 +33,7 @@ By default, `stardist-rs` enables Burn CPU inference and pure-Rust HDF5 weight l
 ```toml
 [dependencies]
 stardist-rs = "0.1"
-burn = { version = "0.22.0-pre.2", default-features = false, features = ["std", "train", "autodiff", "flex"] }
+burn = { version = "0.23.0-pre.4", default-features = false, features = ["std", "train", "autodiff", "flex"] }
 ```
 
 For Candle GPU inference instead:
