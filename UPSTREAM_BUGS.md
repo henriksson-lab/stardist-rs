@@ -76,7 +76,7 @@ The native loops terminate only on a change of label or a boundary crossing. At 
 Rounded offsets are squared and summed as signed integers before conversion to a floating-point distance. Large objects can exceed the range of this sum. Rust squares the rounded floating-point values directly.
 
 ### STARDIST-B006: Ray metadata is evaluated as Python code
-- Type: injection
+- Type: injection (CWE-95)
 - Effect: unknown
 - Trigger: malformed-file
 - Input: database
