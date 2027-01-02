@@ -11,6 +11,8 @@ This is a Rust translation of [StarDist](https://github.com/stardist/stardist) -
 
 Translated from upstream StarDist commit `e80c6de700693bc228ed3c9ba1dc19c3785667ee`.
 
+Prediction is translated. Training is not: only its settings are prepared.
+
 Note that this crate has non-Rust dependencies. The aim is to minimize them but it will take some time to get them to zero.
 
 ## This is an LLM-mediated faithful translation, not the original code
@@ -145,7 +147,7 @@ The 3D suppression step checks rendered overlap directly after the initial bound
 
 ### Run the bundled 2D demo model with Burn
 
-The Rust repository includes demo configs and thresholds under `assets/models/examples`. Obtain the corresponding `weights_best.h5` from the [upstream demo models](https://github.com/stardist/stardist/tree/e80c6de70069/stardist/models/examples) or provide compatible StarDist/Keras weights. Burn expects channels-first tensors, so a 2D grayscale image is shaped as `NCHW`.
+The Rust repository includes demo configs and thresholds under `assets/models/examples`. Obtain the corresponding `weights_best.h5` from the [upstream demo models](https://github.com/stardist/stardist/tree/e80c6de70069/models/examples) or provide compatible StarDist/Keras weights. Burn expects channels-first tensors, so a 2D grayscale image is shaped as `NCHW`.
 
 ```rust
 use burn::tensor::Tensor;
