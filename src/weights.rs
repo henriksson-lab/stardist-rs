@@ -19,9 +19,14 @@ impl KerasWeights {
     }
 }
 
-pub fn keras_conv2d_kernel_to_burn(shape: [usize; 4], values: &[f32]) -> KerasWeight {
+pub fn keras_conv2d_kernel_to_burn(
+    shape: [usize; 4],
+    values: &[f32],
+) -> Result<KerasWeight, WeightError> {
     let [kh, kw, channels_in, channels_out] = shape;
-    assert_eq!(values.len(), kh * kw * channels_in * channels_out);
+    if shape.contains(&0) || crate::element_count(&shape) != Some(values.len()) {
+        return Err(WeightError::InvalidKernelShape);
+    }
     let mut converted = vec![0.0; values.len()];
     for y in 0..kh {
         for x in 0..kw {
@@ -34,16 +39,21 @@ pub fn keras_conv2d_kernel_to_burn(shape: [usize; 4], values: &[f32]) -> KerasWe
             }
         }
     }
-    KerasWeight {
+    Ok(KerasWeight {
         name: String::new(),
         shape: vec![channels_out, channels_in, kh, kw],
         values: converted,
-    }
+    })
 }
 
-pub fn keras_conv3d_kernel_to_burn(shape: [usize; 5], values: &[f32]) -> KerasWeight {
+pub fn keras_conv3d_kernel_to_burn(
+    shape: [usize; 5],
+    values: &[f32],
+) -> Result<KerasWeight, WeightError> {
     let [kd, kh, kw, channels_in, channels_out] = shape;
-    assert_eq!(values.len(), kd * kh * kw * channels_in * channels_out);
+    if shape.contains(&0) || crate::element_count(&shape) != Some(values.len()) {
+        return Err(WeightError::InvalidKernelShape);
+    }
     let mut converted = vec![0.0; values.len()];
     for z in 0..kd {
         for y in 0..kh {
@@ -60,33 +70,43 @@ pub fn keras_conv3d_kernel_to_burn(shape: [usize; 5], values: &[f32]) -> KerasWe
             }
         }
     }
-    KerasWeight {
+    Ok(KerasWeight {
         name: String::new(),
         shape: vec![channels_out, channels_in, kd, kh, kw],
         values: converted,
-    }
+    })
 }
 
 #[cfg(feature = "hdf5")]
 pub fn load_keras_hdf5_weights(path: impl AsRef<Path>) -> Result<KerasWeights, WeightError> {
     let file = hdf5::File::open(path)?;
     let mut weights = KerasWeights::default();
-    let mut groups = vec![file.root_group()?];
-    while let Some(group) = groups.pop() {
-        groups.extend(group.groups()?);
+    let mut groups = vec![(file.root_group()?, Vec::<u64>::new())];
+    while let Some((group, mut ancestors)) = groups.pop() {
+        // A group can have multiple names. Reject only links back into this branch.
+        if ancestors.contains(&group.addr()) {
+            return Err(WeightError::GroupCycle);
+        }
+        ancestors.push(group.addr());
+        groups.extend(
+            group
+                .groups()?
+                .into_iter()
+                .map(|child| (child, ancestors.clone())),
+        );
         for dataset in group.datasets()? {
             let shape = hdf5_shape_to_usize(dataset.shape()?)?;
             let values = dataset.read::<f32>()?;
             let key = dataset.name().trim_start_matches('/').to_string();
             let mut weight = match shape.as_slice() {
                 [kh, kw, channels_in, channels_out] if key.ends_with("kernel:0") => {
-                    keras_conv2d_kernel_to_burn([*kh, *kw, *channels_in, *channels_out], &values)
+                    keras_conv2d_kernel_to_burn([*kh, *kw, *channels_in, *channels_out], &values)?
                 }
                 [kd, kh, kw, channels_in, channels_out] if key.ends_with("kernel:0") => {
                     keras_conv3d_kernel_to_burn(
                         [*kd, *kh, *kw, *channels_in, *channels_out],
                         &values,
-                    )
+                    )?
                 }
                 _ => KerasWeight {
                     name: String::new(),
@@ -116,6 +136,10 @@ pub fn load_keras_hdf5_weights(_path: impl AsRef<Path>) -> Result<KerasWeights, 
 
 #[derive(Debug, thiserror::Error)]
 pub enum WeightError {
+    #[error("cycle in HDF5 groups")]
+    GroupCycle,
+    #[error("invalid kernel shape or length")]
+    InvalidKernelShape,
     #[cfg(feature = "hdf5")]
     #[error("failed to read HDF5 weights")]
     Hdf5(#[from] hdf5::Error),
@@ -135,7 +159,8 @@ mod tests {
         let weight = keras_conv2d_kernel_to_burn(
             [2, 3, 2, 2],
             &(0..24).map(|v| v as f32).collect::<Vec<_>>(),
-        );
+        )
+        .unwrap();
         assert_eq!(weight.shape, vec![2, 2, 2, 3]);
         assert_eq!(weight.values[0], 0.0);
         assert_eq!(weight.values[1], 4.0);
@@ -152,7 +177,8 @@ mod tests {
         let weight = keras_conv3d_kernel_to_burn(
             [2, 2, 2, 2, 2],
             &(0..32).map(|v| v as f32).collect::<Vec<_>>(),
-        );
+        )
+        .unwrap();
         assert_eq!(weight.shape, vec![2, 2, 2, 2, 2]);
         assert_eq!(weight.values[0], 0.0);
         assert_eq!(weight.values[1], 4.0);

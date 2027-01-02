@@ -86,6 +86,8 @@ pub enum ClassesArgError {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum AxesDivByError {
+    #[error("invalid grid, depth or pooling dimensions")]
+    InvalidDimensions,
     #[error("unsupported backbone")]
     UnsupportedBackbone,
     #[error("axes contain duplicate entries")]
@@ -450,6 +452,10 @@ impl StarDistThresholds {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn generic_masked_loss<F, R>(
     mask: &[f32],
     y_true: &[f32],
@@ -468,7 +474,7 @@ where
     if channels == 0 {
         return Err(LossError::InvalidChannels);
     }
-    if y_true.len() != y_pred.len() || y_true.len() % channels != 0 {
+    if y_true.len() != y_pred.len() || !y_true.len().is_multiple_of(channels) {
         return Err(LossError::ShapeMismatch);
     }
     if !(mask.len() == 1 || mask.len() == channels || mask.len() == y_true.len()) {
@@ -690,7 +696,7 @@ pub fn masked_loss_iou(
     if channels == 0 {
         return Err(LossError::InvalidChannels);
     }
-    if y_true.len() != y_pred.len() || y_true.len() % channels != 0 {
+    if y_true.len() != y_pred.len() || !y_true.len().is_multiple_of(channels) {
         return Err(LossError::ShapeMismatch);
     }
     let mut per_channel_loss = Vec::<f32>::with_capacity(y_true.len());
@@ -734,7 +740,7 @@ pub fn masked_metric_iou(
     if channels == 0 {
         return Err(LossError::InvalidChannels);
     }
-    if y_true.len() != y_pred.len() || y_true.len() % channels != 0 {
+    if y_true.len() != y_pred.len() || !y_true.len().is_multiple_of(channels) {
         return Err(LossError::ShapeMismatch);
     }
     let mut per_channel_iou = Vec::<f32>::with_capacity(y_true.len());
@@ -778,7 +784,10 @@ pub fn weighted_categorical_crossentropy(
     if channels == 0 || !(ndim == 2 || ndim == 3) {
         return Err(LossError::InvalidChannels);
     }
-    if weights.len() != channels || y_true.len() != y_pred.len() || y_true.len() % channels != 0 {
+    if weights.len() != channels
+        || y_true.len() != y_pred.len()
+        || !y_true.len().is_multiple_of(channels)
+    {
         return Err(LossError::ShapeMismatch);
     }
     let eps = f32::EPSILON;
@@ -790,11 +799,11 @@ pub fn weighted_categorical_crossentropy(
             pred_sum += y_pred[row * channels + c] + eps;
         }
         let mut loss = 0.0f32;
-        for c in 0..channels {
+        for (c, &weight) in weights.iter().enumerate() {
             let i = row * channels + c;
             let mask = if y_true[i] >= 0.0 { 1.0 } else { 0.0 };
             let pred = (y_pred[i] / pred_sum).clamp(eps, 1.0 - eps);
-            loss -= weights[c] * mask * y_true[i] * pred.ln();
+            loss -= weight * mask * y_true[i] * pred.ln();
         }
         out.push(loss);
     }
@@ -814,7 +823,16 @@ impl StarDistDataBase {
             return Err(StarDistDataError::InvalidForegroundProb);
         }
         let maxfilter_patch_size = maxfilter_patch_size.unwrap_or_else(|| patch_size.clone());
-        if patch_size.len() != grid.len() || maxfilter_patch_size.len() != patch_size.len() {
+        if patch_size.is_empty()
+            || patch_size.contains(&0)
+            || grid.contains(&0)
+            || n_channel == Some(0)
+            || maxfilter_patch_size.contains(&0)
+            || crate::element_count(&patch_size).is_none()
+            || crate::element_count(&maxfilter_patch_size).is_none()
+            || patch_size.len() != grid.len()
+            || maxfilter_patch_size.len() != patch_size.len()
+        {
             return Err(StarDistDataError::WrongPatchDimension);
         }
         Ok(Self {
@@ -837,7 +855,7 @@ impl StarDistDataBase {
         foreground_prob: Option<f32>,
         random_value: f32,
     ) -> Result<Vec<Vec<usize>>, StarDistDataError> {
-        if y.len() != y_shape.iter().product::<usize>() {
+        if Some(y.len()) != crate::element_count(y_shape) {
             return Err(StarDistDataError::ShapeMismatch);
         }
         if y_shape.len() != self.patch_size.len()
@@ -860,6 +878,8 @@ impl StarDistDataBase {
 
         let inds = if foreground_only {
             let ndim = y_shape.len();
+            let window_len = crate::element_count(&self.maxfilter_patch_size)
+                .ok_or(StarDistDataError::WrongPatchDimension)?;
             let mut filter = vec![false; y.len()];
             let mut coord = vec![0usize; ndim];
             let mut source_coord = vec![0usize; ndim];
@@ -870,10 +890,6 @@ impl StarDistDataBase {
                     rem /= y_shape[dim];
                 }
                 let mut has_foreground = false;
-                let mut window_len = 1usize;
-                for dim in 0..ndim {
-                    window_len *= self.maxfilter_patch_size[dim];
-                }
                 for window_idx in 0..window_len {
                     let mut window_rem = window_idx;
                     let mut inside = true;
@@ -881,8 +897,8 @@ impl StarDistDataBase {
                         let offset = window_rem % self.maxfilter_patch_size[dim];
                         window_rem /= self.maxfilter_patch_size[dim];
                         let center_offset = self.maxfilter_patch_size[dim] / 2;
-                        let source = coord[dim] as isize + offset as isize - center_offset as isize;
-                        if source < 0 || source >= y_shape[dim] as isize {
+                        let source = coord[dim] as i128 + offset as i128 - center_offset as i128;
+                        if source < 0 || source >= y_shape[dim] as i128 {
                             inside = false;
                             break;
                         }
@@ -925,7 +941,7 @@ impl StarDistDataBase {
         x: &[f32],
         shape: &[usize],
     ) -> Result<Vec<Vec<f32>>, StarDistDataError> {
-        if x.len() != shape.iter().product::<usize>() {
+        if Some(x.len()) != crate::element_count(shape) {
             return Err(StarDistDataError::ShapeMismatch);
         }
         if let Some(n_channel) = self.n_channel {
@@ -955,7 +971,7 @@ impl StarDistData2D {
         shape_completion: bool,
         b: usize,
     ) -> Result<Self, StarDistDataError> {
-        if shape_completion && b > 0 && base.grid.iter().any(|g| b % *g != 0) {
+        if shape_completion && b > 0 && base.grid.iter().any(|g| !b.is_multiple_of(*g)) {
             return Err(StarDistDataError::WrongPatchDimension);
         }
         Ok(Self {
@@ -968,6 +984,10 @@ impl StarDistData2D {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn __getitem__(
         &mut self,
         idx: &[usize],
@@ -986,22 +1006,36 @@ impl StarDistData2D {
         {
             return Err(StarDistDataError::ShapeMismatch);
         }
-        if self.base.patch_size.len() != 2 || self.base.grid.len() != 2 {
+        if self.base.patch_size.len() != 2
+            || self.base.grid.len() != 2
+            || self.base.grid.contains(&0)
+            || self.base.patch_size.contains(&0)
+            || self.base.n_channel == Some(0)
+        {
             return Err(StarDistDataError::WrongPatchDimension);
         }
-        if let Some(classes) = &self.classes {
-            if classes.len() != x_images.len() {
-                return Err(StarDistDataError::ClassesShapeMismatch);
-            }
+        if let Some(classes) = &self.classes
+            && classes.len() != x_images.len()
+        {
+            return Err(StarDistDataError::ClassesShapeMismatch);
         }
 
+        let max_channels = self
+            .n_rays
+            .max(self.n_classes.unwrap_or(0))
+            .max(self.base.n_channel.unwrap_or(1));
+        crate::element_count(&self.base.patch_size)
+            .and_then(|n| n.checked_mul(idx.len()))
+            .and_then(|n| n.checked_mul(max_channels.checked_add(1)?))
+            .filter(|&n| n <= isize::MAX as usize / size_of::<f32>())
+            .ok_or(StarDistDataError::ShapeMismatch)?;
         let batch = idx.len();
         let patch_h = self.base.patch_size[0];
         let patch_w = self.base.patch_size[1];
         let grid_y = self.base.grid[0];
         let grid_x = self.base.grid[1];
         let crop_b = if self.shape_completion { self.b } else { 0 };
-        if crop_b * 2 >= patch_h || crop_b * 2 >= patch_w {
+        if crop_b >= patch_h.div_ceil(2) || crop_b >= patch_w.div_ceil(2) {
             return Err(StarDistDataError::WrongPatchDimension);
         }
         let x_h = patch_h - 2 * crop_b;
@@ -1012,13 +1046,9 @@ impl StarDistData2D {
         let mut x_batch = Vec::<f32>::with_capacity(batch * x_h * x_w * n_channel);
         let mut prob_batch = Vec::<f32>::with_capacity(batch * out_h * out_w);
         let mut dist_batch = Vec::<f32>::with_capacity(batch * out_h * out_w * (self.n_rays + 1));
-        let mut prob_class_batch = if let Some(n_classes) = self.n_classes {
-            Some(Vec::<f32>::with_capacity(
-                batch * out_h * out_w * (n_classes + 1),
-            ))
-        } else {
-            None
-        };
+        let mut prob_class_batch = self
+            .n_classes
+            .map(|n_classes| Vec::<f32>::with_capacity(batch * out_h * out_w * (n_classes + 1)));
 
         for (batch_i, k) in idx.iter().enumerate() {
             let k = *k;
@@ -1028,8 +1058,8 @@ impl StarDistData2D {
             if x_shapes[k][0] != y_shapes[k][0] || x_shapes[k][1] != y_shapes[k][1] {
                 return Err(StarDistDataError::ShapeMismatch);
             }
-            if x_images[k].len() != x_shapes[k].iter().product::<usize>()
-                || y_images[k].len() != y_shapes[k].iter().product::<usize>()
+            if Some(x_images[k].len()) != crate::element_count(x_shapes[k].as_ref())
+                || Some(y_images[k].len()) != crate::element_count(y_shapes[k].as_ref())
             {
                 return Err(StarDistDataError::ShapeMismatch);
             }
@@ -1063,7 +1093,7 @@ impl StarDistData2D {
                 &self.base.patch_size,
                 1,
                 Some(&valid_inds),
-                seed + batch_i as u64,
+                seed.wrapping_add(batch_i as u64),
             )?;
             let mut y_patch = patches[0].iter().map(|v| *v as i32).collect::<Vec<i32>>();
             if self.base.n_channel.is_none() {
@@ -1260,6 +1290,10 @@ impl StarDistData3D {
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn __getitem__(
         &mut self,
         idx: &[usize],
@@ -1278,15 +1312,31 @@ impl StarDistData3D {
         {
             return Err(StarDistDataError::ShapeMismatch);
         }
-        if self.base.patch_size.len() != 3 || self.base.grid.len() != 3 {
+        if self.base.patch_size.len() != 3
+            || self.base.grid.len() != 3
+            || self.base.grid.contains(&0)
+            || self.base.patch_size.contains(&0)
+            || self.base.n_channel == Some(0)
+        {
             return Err(StarDistDataError::WrongPatchDimension);
         }
-        if let Some(classes) = &self.classes {
-            if classes.len() != x_images.len() {
-                return Err(StarDistDataError::ClassesShapeMismatch);
-            }
+        if let Some(classes) = &self.classes
+            && classes.len() != x_images.len()
+        {
+            return Err(StarDistDataError::ClassesShapeMismatch);
         }
 
+        let max_channels = self
+            .rays
+            .vertices
+            .len()
+            .max(self.n_classes.unwrap_or(0))
+            .max(self.base.n_channel.unwrap_or(1));
+        crate::element_count(&self.base.patch_size)
+            .and_then(|n| n.checked_mul(idx.len()))
+            .and_then(|n| n.checked_mul(max_channels.checked_add(1)?))
+            .filter(|&n| n <= isize::MAX as usize / size_of::<f32>())
+            .ok_or(StarDistDataError::ShapeMismatch)?;
         let batch = idx.len();
         let patch_d = self.base.patch_size[0];
         let patch_h = self.base.patch_size[1];
@@ -1304,13 +1354,9 @@ impl StarDistData3D {
         let mut prob_batch = Vec::<f32>::with_capacity(batch * out_d * out_h * out_w);
         let mut dist_batch =
             Vec::<f32>::with_capacity(batch * out_d * out_h * out_w * (n_rays + 1));
-        let mut prob_class_batch = if let Some(n_classes) = self.n_classes {
-            Some(Vec::<f32>::with_capacity(
-                batch * out_d * out_h * out_w * (n_classes + 1),
-            ))
-        } else {
-            None
-        };
+        let mut prob_class_batch = self.n_classes.map(|n_classes| {
+            Vec::<f32>::with_capacity(batch * out_d * out_h * out_w * (n_classes + 1))
+        });
 
         for (batch_i, k) in idx.iter().enumerate() {
             let k = *k;
@@ -1323,8 +1369,8 @@ impl StarDistData3D {
             {
                 return Err(StarDistDataError::ShapeMismatch);
             }
-            if x_images[k].len() != x_shapes[k].iter().product::<usize>()
-                || y_images[k].len() != y_shapes[k].iter().product::<usize>()
+            if Some(x_images[k].len()) != crate::element_count(x_shapes[k].as_ref())
+                || Some(y_images[k].len()) != crate::element_count(y_shapes[k].as_ref())
             {
                 return Err(StarDistDataError::ShapeMismatch);
             }
@@ -1363,15 +1409,15 @@ impl StarDistData3D {
                 &self.base.patch_size,
                 1,
                 Some(&valid_inds),
-                seed + batch_i as u64,
+                seed.wrapping_add(batch_i as u64),
             )?;
             let mut y_patch = patches[0].iter().map(|v| *v as i32).collect::<Vec<i32>>();
             if self.base.n_channel.is_none() {
                 x_batch.extend_from_slice(&patches[1]);
             } else {
-                for voxel in 0..(patch_d * patch_h * patch_w) {
-                    for channel in 0..n_channel {
-                        x_batch.push(patches[channel + 1][voxel]);
+                for (voxel, _) in patches[0].iter().enumerate() {
+                    for patch in &patches[1..] {
+                        x_batch.push(patch[voxel]);
                     }
                 }
             }
@@ -1516,13 +1562,13 @@ impl StarDistPadAndCropResizer {
         axes: &str,
         axes_div_by: &[usize],
     ) -> Result<(Vec<f32>, Vec<usize>), ResizerError> {
-        if axes.len() != shape.len() {
+        if !axes.is_ascii() || axes.len() != shape.len() {
             return Err(ResizerError::DimensionMismatch);
         }
         if axes_div_by.len() != shape.len() {
             return Err(ResizerError::AxesDivByMismatch);
         }
-        if x.len() != shape.iter().product::<usize>() {
+        if shape.contains(&0) || Some(x.len()) != crate::element_count(shape) {
             return Err(ResizerError::ShapeMismatch);
         }
         let mut normalized_axes = Vec::<char>::with_capacity(axes.len());
@@ -1541,7 +1587,7 @@ impl StarDistPadAndCropResizer {
                     break;
                 }
             }
-            if *axis_div_by % grid != 0 {
+            if grid == 0 || *axis_div_by == 0 || *axis_div_by % grid != 0 {
                 return Err(ResizerError::GridDivisibility);
             }
         }
@@ -1553,10 +1599,12 @@ impl StarDistPadAndCropResizer {
             let div_n = axes_div_by[i];
             let pad_after = (div_n - shape[i] % div_n) % div_n;
             self.pad.push((normalized_axes[i], [0, pad_after]));
-            out_shape.push(shape[i] + pad_after);
+            let padded = shape[i]
+                .checked_add(pad_after)
+                .ok_or(ResizerError::ShapeMismatch)?;
+            out_shape.push(padded);
             if normalized_axes[i] != 'C' {
-                self.padded_shape
-                    .push((normalized_axes[i], shape[i] + pad_after));
+                self.padded_shape.push((normalized_axes[i], padded));
             }
         }
 
@@ -1569,10 +1617,14 @@ impl StarDistPadAndCropResizer {
         let mut out_strides = vec![1usize; out_shape.len()];
         if !out_shape.is_empty() {
             for i in (0..out_shape.len() - 1).rev() {
-                out_strides[i] = out_strides[i + 1] * out_shape[i + 1];
+                out_strides[i] = out_strides[i + 1]
+                    .checked_mul(out_shape[i + 1])
+                    .ok_or(ResizerError::ShapeMismatch)?;
             }
         }
-        let out_len = out_shape.iter().product::<usize>();
+        let out_len = crate::element_count(&out_shape)
+            .filter(|&n| n <= isize::MAX as usize / size_of::<f32>())
+            .ok_or(ResizerError::ShapeMismatch)?;
         let mut x_pad = vec![self.constant_value; out_len];
         for (out_index, value) in x_pad.iter_mut().enumerate() {
             let mut remainder = out_index;
@@ -1616,10 +1668,10 @@ impl StarDistPadAndCropResizer {
         if self.pad.is_empty() || self.padded_shape.is_empty() {
             return Err(ResizerError::MissingBeforeState);
         }
-        if axes.len() != shape.len() {
+        if !axes.is_ascii() || axes.len() != shape.len() {
             return Err(ResizerError::DimensionMismatch);
         }
-        if x.len() != shape.iter().product::<usize>() {
+        if shape.contains(&0) || Some(x.len()) != crate::element_count(shape) {
             return Err(ResizerError::ShapeMismatch);
         }
         let mut normalized_axes = Vec::<char>::with_capacity(axes.len());
@@ -1647,7 +1699,7 @@ impl StarDistPadAndCropResizer {
                     break;
                 }
             }
-            if padded_axis_shape != shape[i] * grid {
+            if grid == 0 || Some(padded_axis_shape) != shape[i].checked_mul(grid) {
                 return Err(ResizerError::InconsistentNetworkShape);
             }
             let mut pad_after = 0usize;
@@ -1662,7 +1714,11 @@ impl StarDistPadAndCropResizer {
             } else {
                 0
             };
-            out_shape.push(shape[i] - crop_after);
+            out_shape.push(
+                shape[i]
+                    .checked_sub(crop_after)
+                    .ok_or(ResizerError::ShapeMismatch)?,
+            );
         }
 
         let mut in_strides = vec![1usize; shape.len()];
@@ -1674,10 +1730,14 @@ impl StarDistPadAndCropResizer {
         let mut out_strides = vec![1usize; out_shape.len()];
         if !out_shape.is_empty() {
             for i in (0..out_shape.len() - 1).rev() {
-                out_strides[i] = out_strides[i + 1] * out_shape[i + 1];
+                out_strides[i] = out_strides[i + 1]
+                    .checked_mul(out_shape[i + 1])
+                    .ok_or(ResizerError::ShapeMismatch)?;
             }
         }
-        let out_len = out_shape.iter().product::<usize>();
+        let out_len = crate::element_count(&out_shape)
+            .filter(|&n| n <= isize::MAX as usize / size_of::<f32>())
+            .ok_or(ResizerError::ShapeMismatch)?;
         let mut cropped = vec![0.0f32; out_len];
         for (out_index, value) in cropped.iter_mut().enumerate() {
             let mut remainder = out_index;
@@ -1701,7 +1761,7 @@ impl StarDistPadAndCropResizer {
         if self.pad.is_empty() || self.padded_shape.is_empty() {
             return Err(ResizerError::MissingBeforeState);
         }
-        if axes.len() != ndim {
+        if !axes.is_ascii() || axes.len() != ndim {
             return Err(ResizerError::DimensionMismatch);
         }
         let mut normalized_axes = Vec::<char>::with_capacity(axes.len());
@@ -1730,9 +1790,10 @@ impl StarDistPadAndCropResizer {
                     }
                 }
                 bounds.push(
-                    (padded_axis_shape.ok_or(ResizerError::MissingBeforeState)?
-                        - pad_after.ok_or(ResizerError::MissingBeforeState)?)
-                        as f32,
+                    (padded_axis_shape
+                        .ok_or(ResizerError::MissingBeforeState)?
+                        .checked_sub(pad_after.ok_or(ResizerError::MissingBeforeState)?)
+                        .ok_or(ResizerError::ShapeMismatch)?) as f32,
                 );
             }
         }
@@ -1860,6 +1921,8 @@ pub struct StarDistBuildGraph {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum StarDistBuildError {
+    #[error("invalid network dimensions")]
+    InvalidDimensions,
     #[error("unsupported backbone")]
     UnsupportedBackbone,
     #[error("grid cannot be reached by Python build pooling loop")]
@@ -1981,6 +2044,78 @@ pub enum StarDist3DPostprocessError {
     NegativeLabel,
 }
 
+// Check layout arithmetic before a backend computes channel doublings or
+// allocates tensors. Configuration fields are public and can change after loading.
+fn valid_unet_dimensions(
+    depth: usize,
+    base: usize,
+    convs: usize,
+    pool: &[usize],
+    kernel: &[usize],
+) -> bool {
+    let Ok(depth) = u32::try_from(depth) else {
+        return false;
+    };
+    let Some(width) = 1usize
+        .checked_shl(depth)
+        .and_then(|factor| base.checked_mul(factor))
+    else {
+        return false;
+    };
+    width > 0
+        && convs > 0
+        && std::alloc::Layout::array::<Vec<usize>>(convs).is_ok()
+        && !pool.contains(&0)
+        && !kernel.contains(&0)
+        && pool.iter().all(|n| n.checked_pow(depth).is_some())
+        && crate::element_count(kernel)
+            .and_then(|n| n.checked_mul(width))
+            .and_then(|n| n.checked_mul(width))
+            .is_some_and(|n| std::alloc::Layout::array::<f32>(n).is_ok())
+}
+
+impl Config2D {
+    fn valid_dimensions(&self) -> bool {
+        self.n_dim == 2
+            && self.n_channel_in > 0
+            && self.n_rays > 0
+            && self.n_classes != Some(usize::MAX)
+            && valid_unet_dimensions(
+                self.unet_n_depth,
+                self.unet_n_filter_base,
+                self.unet_n_conv_per_depth,
+                &self.unet_pool,
+                &self.unet_kernel_size,
+            )
+    }
+}
+impl Config3D {
+    fn valid_dimensions(&self) -> bool {
+        self.n_dim == 3
+            && self.n_channel_in > 0
+            && self.n_rays > 0
+            && self.n_classes != Some(usize::MAX)
+            && if self.backbone == "unet" {
+                valid_unet_dimensions(
+                    self.unet_n_depth,
+                    self.unet_n_filter_base,
+                    self.unet_n_conv_per_depth,
+                    &self.unet_pool,
+                    &self.unet_kernel_size,
+                )
+            } else {
+                self.resnet_n_filter_base > 0
+                    && !self.resnet_kernel_size.contains(&0)
+                    && self
+                        .resnet_n_filter_base
+                        .checked_mul(*self.grid.iter().max().unwrap_or(&1))
+                        .is_some()
+                    && std::alloc::Layout::array::<Vec<usize>>(self.resnet_n_blocks).is_ok()
+                    && std::alloc::Layout::array::<Vec<usize>>(self.resnet_n_conv_per_block).is_ok()
+            }
+    }
+}
+
 impl StarDist2D {
     pub fn new(config: Config2D) -> Self {
         Self {
@@ -2006,6 +2141,10 @@ impl StarDist2D {
         Ok(())
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn optimize_thresholds<F>(
         &mut self,
         y_val: &[&[u32]],
@@ -2037,7 +2176,7 @@ impl StarDist2D {
                 bracket,
                 tol,
                 maxiter,
-                |i, prob_thresh, nms_thresh| predict_instances(i, prob_thresh, nms_thresh),
+                &mut predict_instances,
             )?;
             if value > opt_measure {
                 opt_prob_thresh = prob_thresh;
@@ -2058,6 +2197,9 @@ impl StarDist2D {
     }
 
     pub fn _build(&self) -> Result<StarDistBuildGraph, StarDistBuildError> {
+        if !self.config.valid_dimensions() {
+            return Err(StarDistBuildError::InvalidDimensions);
+        }
         if self.config.backbone != "unet" {
             return Err(StarDistBuildError::UnsupportedBackbone);
         }
@@ -2075,6 +2217,9 @@ impl StarDist2D {
         let mut pooled = [1usize, 1usize];
         let mut pooled_source = "input".to_string();
         let mut stage = 0usize;
+        if self.config.grid.iter().any(|g| !g.is_power_of_two()) {
+            return Err(StarDistBuildError::InvalidGrid);
+        }
         while pooled != self.config.grid {
             let mut pool = [1usize, 1usize];
             for axis in 0..2 {
@@ -2216,8 +2361,17 @@ impl StarDist2D {
             .filter(|axis| *axis != 'C')
             .enumerate()
         {
-            let pool = self.config.unet_pool[i].pow(self.config.unet_n_depth as u32);
-            div_by.push((axis, pool * self.config.grid[i]));
+            let depth = u32::try_from(self.config.unet_n_depth)
+                .map_err(|_| AxesDivByError::InvalidDimensions)?;
+            let divisor = self
+                .config
+                .unet_pool
+                .get(i)
+                .and_then(|pool| pool.checked_pow(depth))
+                .and_then(|pool| pool.checked_mul(self.config.grid[i]))
+                .filter(|&n| n != 0)
+                .ok_or(AxesDivByError::InvalidDimensions)?;
+            div_by.push((axis, divisor));
         }
 
         let mut result = Vec::<usize>::with_capacity(normalized_axes.len());
@@ -2332,12 +2486,11 @@ impl StarDist2D {
         &self,
         img_size: Option<&[usize]>,
     ) -> Result<Vec<(usize, usize)>, AxesTileOverlapError> {
-        if let Some(img_size) = img_size {
-            if img_size.len() != self.config.n_dim
-                || img_size.iter().any(|size| !size.is_power_of_two())
-            {
-                return Err(AxesTileOverlapError::Unavailable);
-            }
+        if let Some(img_size) = img_size
+            && (img_size.len() != self.config.n_dim
+                || img_size.iter().any(|size| !size.is_power_of_two()))
+        {
+            return Err(AxesTileOverlapError::Unavailable);
         }
         let axes = self.config.axes.replace('C', "");
         let overlap = self._axes_tile_overlap(&axes)?;
@@ -2365,7 +2518,7 @@ impl StarDist2D {
                 self.config.axes.clone()
             }
         };
-        if axes.len() != img_shape.len() {
+        if !axes.is_ascii() || axes.len() != img_shape.len() {
             return Err(AxesError::DimensionMismatch);
         }
         let mut normalized = String::with_capacity(axes.len());
@@ -2415,7 +2568,7 @@ impl StarDist2D {
         axes: Option<&str>,
         n_tiles: Option<&[usize]>,
     ) -> Result<StarDistPredictSetup, StarDistPredictError> {
-        if img.len() != img_shape.iter().product::<usize>() {
+        if img_shape.contains(&0) || Some(img.len()) != crate::element_count(img_shape) {
             return Err(StarDistPredictError::ShapeMismatch);
         }
         let n_tiles = if let Some(n_tiles) = n_tiles {
@@ -2471,7 +2624,7 @@ impl StarDist2D {
             }
         }
         let mut x = vec![0.0f32; x_shape.iter().product::<usize>()];
-        for out_index in 0..x.len() {
+        for (out_index, value) in x.iter_mut().enumerate() {
             let mut remainder = out_index;
             let mut in_index = 0usize;
             for (axis_i, axis) in axes_net_chars.iter().enumerate() {
@@ -2481,7 +2634,7 @@ impl StarDist2D {
                     in_index += coord * in_strides[pos];
                 }
             }
-            x[out_index] = img[in_index];
+            *value = img[in_index];
         }
 
         let mut n_tiles_net = Vec::<usize>::with_capacity(axes_net_chars.len());
@@ -2527,15 +2680,15 @@ impl StarDist2D {
         F: FnMut(&[f32], &[usize], &str) -> Result<StarDistDirectPrediction, StarDistPredictError>,
     {
         let setup = self._predict_setup(img, img_shape, axes, n_tiles)?;
-        if setup.n_tiles.iter().product::<usize>() > 1 {
+        if setup.n_tiles.iter().any(|&count| count > 1) {
             return Err(StarDistPredictError::TiledPredictionUnsupported);
         }
 
         let results = predict_direct(&setup.x, &setup.x_shape, &setup.axes_net)?;
         if results.prob_shape.len() != setup.axes_net.len()
             || results.dist_shape.len() != setup.axes_net.len()
-            || results.prob.len() != results.prob_shape.iter().product::<usize>()
-            || results.dist.len() != results.dist_shape.iter().product::<usize>()
+            || Some(results.prob.len()) != crate::element_count(results.prob_shape.as_ref())
+            || Some(results.dist.len()) != crate::element_count(results.dist_shape.as_ref())
             || results.prob_shape[setup.channel] != 1
             || results.dist_shape[setup.channel] != self.config.n_rays
         {
@@ -2609,7 +2762,7 @@ impl StarDist2D {
                 .prob_class_shape
                 .ok_or(StarDistPredictError::MissingClassOutput)?;
             if class_shape.len() != setup.axes_net.len()
-                || class_values.len() != class_shape.iter().product::<usize>()
+                || Some(class_values.len()) != crate::element_count(class_shape.as_ref())
             {
                 return Err(StarDistPredictError::OutputShapeMismatch);
             }
@@ -2678,6 +2831,10 @@ impl StarDist2D {
         self._predict_generator(img, img_shape, axes, n_tiles, predict_direct)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn _predict_sparse_generator<F>(
         &self,
         img: &[f32],
@@ -2693,15 +2850,15 @@ impl StarDist2D {
     {
         let prob_thresh = prob_thresh.unwrap_or(self.thresholds.prob);
         let setup = self._predict_setup(img, img_shape, axes, n_tiles)?;
-        if setup.n_tiles.iter().product::<usize>() > 1 {
+        if setup.n_tiles.iter().any(|&count| count > 1) {
             return Err(StarDistPredictError::TiledPredictionUnsupported);
         }
 
         let results = predict_direct(&setup.x, &setup.x_shape, &setup.axes_net)?;
         if results.prob_shape.len() != setup.axes_net.len()
             || results.dist_shape.len() != setup.axes_net.len()
-            || results.prob.len() != results.prob_shape.iter().product::<usize>()
-            || results.dist.len() != results.dist_shape.iter().product::<usize>()
+            || Some(results.prob.len()) != crate::element_count(results.prob_shape.as_ref())
+            || Some(results.dist.len()) != crate::element_count(results.dist_shape.as_ref())
             || results.prob_shape[setup.channel] != 1
             || results.dist_shape[setup.channel] != self.config.n_rays
         {
@@ -2817,7 +2974,7 @@ impl StarDist2D {
                 .prob_class_shape
                 .ok_or(StarDistPredictError::MissingClassOutput)?;
             if class_shape.len() != setup.axes_net.len()
-                || class_values.len() != class_shape.iter().product::<usize>()
+                || Some(class_values.len()) != crate::element_count(class_shape.as_ref())
             {
                 return Err(StarDistPredictError::OutputShapeMismatch);
             }
@@ -2866,6 +3023,10 @@ impl StarDist2D {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn predict_sparse<F>(
         &self,
         img: &[f32],
@@ -3052,6 +3213,10 @@ impl StarDist2D {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn train(
         &self,
         x_len: usize,
@@ -3170,6 +3335,10 @@ impl StarDist2D {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn _instances_from_prediction(
         &self,
         img_shape: [usize; 2],
@@ -3217,8 +3386,58 @@ impl StarDist2D {
             (nms.points, nms.prob, nms.dist, None)
         };
 
+        // Class probabilities are indexed on the original prediction grid.
+        let (class_prob, class_prob_channels, class_id) = if let Some((prob_class, channels)) =
+            prob_class
+        {
+            if channels == 0 || pointsi.len() > prob_class.len() / channels {
+                return Err(StarDist2DPostprocessError::ClassProbShapeMismatch);
+            }
+            let mut selected = Vec::with_capacity(pointsi.len() * channels);
+            if let Some(indsi) = indsi {
+                if prob_class.len() % channels != 0 || prob_class.len() / channels < prob.len() {
+                    return Err(StarDist2DPostprocessError::ClassProbShapeMismatch);
+                }
+                for i in indsi {
+                    let start = i * channels;
+                    selected.extend_from_slice(&prob_class[start..start + channels]);
+                }
+            } else {
+                if Some(prob_class.len())
+                    != crate::element_count(&[prob_shape[0], prob_shape[1], channels])
+                {
+                    return Err(StarDist2DPostprocessError::ClassProbShapeMismatch);
+                }
+                for p in &pointsi {
+                    let y = (p[0] as usize) / self.config.grid[0];
+                    let x = (p[1] as usize) / self.config.grid[1];
+                    let start = (y * prob_shape[1] + x) * channels;
+                    selected.extend_from_slice(&prob_class[start..start + channels]);
+                }
+            }
+
+            let mut ids = Vec::with_capacity(pointsi.len());
+            for row in selected.chunks(channels) {
+                let mut best = 0usize;
+                let mut best_value = row[0];
+                for (i, value) in row.iter().enumerate().skip(1) {
+                    if *value > best_value {
+                        best = i;
+                        best_value = *value;
+                    }
+                }
+                ids.push(best);
+            }
+            (Some(selected), Some(channels), Some(ids))
+        } else {
+            (None, None, None)
+        };
+
         let rescale = if let Some(scale) = scale {
-            if scale.y == 0.0 || scale.x == 0.0 {
+            if [scale.y, scale.x]
+                .iter()
+                .any(|&v| v <= 0. || !v.is_finite() || !v.recip().is_finite())
+            {
                 return Err(StarDist2DPostprocessError::InvalidScale);
             }
             let rescale = [1.0 / scale.y, 1.0 / scale.x];
@@ -3250,50 +3469,6 @@ impl StarDist2D {
             crate::geometry::dist_to_coord(&disti, &pointsi, self.config.n_rays, rescale)?
         };
 
-        let (class_prob, class_prob_channels, class_id) = if let Some((prob_class, channels)) =
-            prob_class
-        {
-            if channels == 0 {
-                return Err(StarDist2DPostprocessError::ClassProbShapeMismatch);
-            }
-            let mut selected = Vec::with_capacity(pointsi.len() * channels);
-            if let Some(indsi) = indsi {
-                if prob_class.len() % channels != 0 || prob_class.len() / channels < prob.len() {
-                    return Err(StarDist2DPostprocessError::ClassProbShapeMismatch);
-                }
-                for i in indsi {
-                    let start = i * channels;
-                    selected.extend_from_slice(&prob_class[start..start + channels]);
-                }
-            } else {
-                if prob_class.len() != prob_shape[0] * prob_shape[1] * channels {
-                    return Err(StarDist2DPostprocessError::ClassProbShapeMismatch);
-                }
-                for p in &pointsi {
-                    let y = (p[0] as usize) / self.config.grid[0];
-                    let x = (p[1] as usize) / self.config.grid[1];
-                    let start = (y * prob_shape[1] + x) * channels;
-                    selected.extend_from_slice(&prob_class[start..start + channels]);
-                }
-            }
-
-            let mut ids = Vec::with_capacity(pointsi.len());
-            for row in selected.chunks(channels) {
-                let mut best = 0usize;
-                let mut best_value = row[0];
-                for (i, value) in row.iter().enumerate().skip(1) {
-                    if *value > best_value {
-                        best = i;
-                        best_value = *value;
-                    }
-                }
-                ids.push(best);
-            }
-            (Some(selected), Some(channels), Some(ids))
-        } else {
-            (None, None, None)
-        };
-
         Ok(StarDist2DInstances {
             labels,
             coord,
@@ -3305,6 +3480,10 @@ impl StarDist2D {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn _predict_instances_generator<F>(
         &self,
         img: &[f32],
@@ -3433,6 +3612,10 @@ impl StarDist2D {
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn predict_instances<F>(
         &self,
         img: &[f32],
@@ -3473,6 +3656,10 @@ impl StarDist2D {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn predict_instances_big<T, F>(
         &self,
         img: &[T],
@@ -3493,7 +3680,7 @@ impl StarDist2D {
         ) -> Result<StarDistBigPrediction, StarDistPredictInstancesBigError>,
     {
         let n = img_shape.len();
-        if img.len() != img_shape.iter().product::<usize>() {
+        if img_shape.contains(&0) || Some(img.len()) != crate::element_count(img_shape) {
             return Err(StarDistPredictInstancesBigError::ShapeMismatch);
         }
         if axes.chars().count() != n
@@ -3547,7 +3734,7 @@ impl StarDist2D {
         let blocks =
             crate::BlockND::cover(img_shape, axes, &block_size, &min_overlap, &context, &grid)?;
         let mut labels_out = if let Some(labels_out) = labels_out {
-            if labels_out.len() != shape_out.iter().product::<usize>() {
+            if Some(labels_out.len()) != crate::element_count(shape_out.as_ref()) {
                 return Err(StarDistPredictInstancesBigError::LabelsOutShapeMismatch);
             }
             Some(labels_out)
@@ -3609,12 +3796,11 @@ impl StarDist2D {
             let mut object_count = object_count.len();
 
             for (key, value) in filtered_polys.entries {
-                if key == "prob" {
-                    if let crate::BigPolysValue::F32 { shape, .. } = &value {
-                        if !shape.is_empty() {
-                            object_count = shape[0];
-                        }
-                    }
+                if key == "prob"
+                    && let crate::BigPolysValue::F32 { shape, .. } = &value
+                    && !shape.is_empty()
+                {
+                    object_count = shape[0];
                 }
                 let is_object_key = crate::OBJECT_KEYS.contains(&key.as_str());
                 let mut existing_index = None;
@@ -3636,7 +3822,7 @@ impl StarDist2D {
                             ) => {
                                 if shape_out.len() != shape.len()
                                     || shape_out[1..] != shape[1..]
-                                    || values.len() != shape.iter().product::<usize>()
+                                    || Some(values.len()) != crate::element_count(shape.as_ref())
                                 {
                                     return Err(crate::BigError::PolysShapeMismatch.into());
                                 }
@@ -3652,7 +3838,7 @@ impl StarDist2D {
                             ) => {
                                 if shape_out.len() != shape.len()
                                     || shape_out[1..] != shape[1..]
-                                    || values.len() != shape.iter().product::<usize>()
+                                    || Some(values.len()) != crate::element_count(shape.as_ref())
                                 {
                                     return Err(crate::BigError::PolysShapeMismatch.into());
                                 }
@@ -3668,7 +3854,7 @@ impl StarDist2D {
                             ) => {
                                 if shape_out.len() != shape.len()
                                     || shape_out[1..] != shape[1..]
-                                    || values.len() != shape.iter().product::<usize>()
+                                    || Some(values.len()) != crate::element_count(shape.as_ref())
                                 {
                                     return Err(crate::BigError::PolysShapeMismatch.into());
                                 }
@@ -3684,7 +3870,7 @@ impl StarDist2D {
                             ) => {
                                 if shape_out.len() != shape.len()
                                     || shape_out[1..] != shape[1..]
-                                    || values.len() != shape.iter().product::<usize>()
+                                    || Some(values.len()) != crate::element_count(shape.as_ref())
                                 {
                                     return Err(crate::BigError::PolysShapeMismatch.into());
                                 }
@@ -3735,6 +3921,10 @@ impl StarDist3D {
         Ok(())
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn optimize_thresholds<F>(
         &mut self,
         y_val: &[&[u32]],
@@ -3766,7 +3956,7 @@ impl StarDist3D {
                 bracket,
                 tol,
                 maxiter,
-                |i, prob_thresh, nms_thresh| predict_instances(i, prob_thresh, nms_thresh),
+                &mut predict_instances,
             )?;
             if value > opt_measure {
                 opt_prob_thresh = prob_thresh;
@@ -3787,6 +3977,9 @@ impl StarDist3D {
     }
 
     pub fn _build(&self) -> Result<StarDistBuildGraph, StarDistBuildError> {
+        if !self.config.valid_dimensions() {
+            return Err(StarDistBuildError::InvalidDimensions);
+        }
         if self.config.backbone == "unet" {
             self._build_unet()
         } else if self.config.backbone == "resnet" {
@@ -3797,6 +3990,9 @@ impl StarDist3D {
     }
 
     pub fn _build_unet(&self) -> Result<StarDistBuildGraph, StarDistBuildError> {
+        if !self.config.valid_dimensions() {
+            return Err(StarDistBuildError::InvalidDimensions);
+        }
         if self.config.backbone != "unet" {
             return Err(StarDistBuildError::UnsupportedBackbone);
         }
@@ -3814,6 +4010,9 @@ impl StarDist3D {
         let mut pooled = [1usize, 1usize, 1usize];
         let mut pooled_source = "input".to_string();
         let mut stage = 0usize;
+        if self.config.grid.iter().any(|g| !g.is_power_of_two()) {
+            return Err(StarDistBuildError::InvalidGrid);
+        }
         while pooled != self.config.grid {
             let mut pool = [1usize, 1usize, 1usize];
             for axis in 0..3 {
@@ -3932,6 +4131,9 @@ impl StarDist3D {
     }
 
     pub fn _build_resnet(&self) -> Result<StarDistBuildGraph, StarDistBuildError> {
+        if !self.config.valid_dimensions() {
+            return Err(StarDistBuildError::InvalidDimensions);
+        }
         if self.config.backbone != "resnet" {
             return Err(StarDistBuildError::UnsupportedBackbone);
         }
@@ -4082,8 +4284,17 @@ impl StarDist3D {
                 .filter(|axis| *axis != 'C')
                 .enumerate()
             {
-                let pool = self.config.unet_pool[i].pow(self.config.unet_n_depth as u32);
-                div_by.push((axis, pool * self.config.grid[i]));
+                let depth = u32::try_from(self.config.unet_n_depth)
+                    .map_err(|_| AxesDivByError::InvalidDimensions)?;
+                let divisor = self
+                    .config
+                    .unet_pool
+                    .get(i)
+                    .and_then(|pool| pool.checked_pow(depth))
+                    .and_then(|pool| pool.checked_mul(self.config.grid[i]))
+                    .filter(|&n| n != 0)
+                    .ok_or(AxesDivByError::InvalidDimensions)?;
+                div_by.push((axis, divisor));
             }
             let mut result = Vec::<usize>::with_capacity(normalized_axes.len());
             for axis in normalized_axes {
@@ -4106,7 +4317,15 @@ impl StarDist3D {
                 .filter(|axis| *axis != 'C')
                 .enumerate()
             {
-                grid_by_axis.push((axis, self.config.grid[i]));
+                grid_by_axis.push((
+                    axis,
+                    *self
+                        .config
+                        .grid
+                        .get(i)
+                        .filter(|&&g| g > 0)
+                        .ok_or(AxesDivByError::InvalidDimensions)?,
+                ));
             }
             let mut result = Vec::<usize>::with_capacity(normalized_axes.len());
             for axis in normalized_axes {
@@ -4145,7 +4364,7 @@ impl StarDist3D {
             let mut radius = [0usize; 3];
             for axis in 0..3 {
                 radius[axis] += (7usize - 1) / 2 * jump[axis];
-                radius[axis] += (3usize - 1) / 2 * jump[axis];
+                radius[axis] += jump[axis];
             }
             for _ in 0..self.config.resnet_n_blocks {
                 let mut pool = [1usize; 3];
@@ -4264,12 +4483,11 @@ impl StarDist3D {
         &self,
         img_size: Option<&[usize]>,
     ) -> Result<Vec<(usize, usize)>, AxesTileOverlapError> {
-        if let Some(img_size) = img_size {
-            if img_size.len() != self.config.n_dim
-                || img_size.iter().any(|size| !size.is_power_of_two())
-            {
-                return Err(AxesTileOverlapError::Unavailable);
-            }
+        if let Some(img_size) = img_size
+            && (img_size.len() != self.config.n_dim
+                || img_size.iter().any(|size| !size.is_power_of_two()))
+        {
+            return Err(AxesTileOverlapError::Unavailable);
         }
         let axes = self.config.axes.replace('C', "");
         let overlap = self._axes_tile_overlap(&axes)?;
@@ -4297,7 +4515,7 @@ impl StarDist3D {
                 self.config.axes.clone()
             }
         };
-        if axes.len() != img_shape.len() {
+        if !axes.is_ascii() || axes.len() != img_shape.len() {
             return Err(AxesError::DimensionMismatch);
         }
         let mut normalized = String::with_capacity(axes.len());
@@ -4347,7 +4565,7 @@ impl StarDist3D {
         axes: Option<&str>,
         n_tiles: Option<&[usize]>,
     ) -> Result<StarDistPredictSetup, StarDistPredictError> {
-        if img.len() != img_shape.iter().product::<usize>() {
+        if img_shape.contains(&0) || Some(img.len()) != crate::element_count(img_shape) {
             return Err(StarDistPredictError::ShapeMismatch);
         }
         let n_tiles = if let Some(n_tiles) = n_tiles {
@@ -4403,7 +4621,7 @@ impl StarDist3D {
             }
         }
         let mut x = vec![0.0f32; x_shape.iter().product::<usize>()];
-        for out_index in 0..x.len() {
+        for (out_index, value) in x.iter_mut().enumerate() {
             let mut remainder = out_index;
             let mut in_index = 0usize;
             for (axis_i, axis) in axes_net_chars.iter().enumerate() {
@@ -4413,7 +4631,7 @@ impl StarDist3D {
                     in_index += coord * in_strides[pos];
                 }
             }
-            x[out_index] = img[in_index];
+            *value = img[in_index];
         }
 
         let mut n_tiles_net = Vec::<usize>::with_capacity(axes_net_chars.len());
@@ -4459,15 +4677,15 @@ impl StarDist3D {
         F: FnMut(&[f32], &[usize], &str) -> Result<StarDistDirectPrediction, StarDistPredictError>,
     {
         let setup = self._predict_setup(img, img_shape, axes, n_tiles)?;
-        if setup.n_tiles.iter().product::<usize>() > 1 {
+        if setup.n_tiles.iter().any(|&count| count > 1) {
             return Err(StarDistPredictError::TiledPredictionUnsupported);
         }
 
         let results = predict_direct(&setup.x, &setup.x_shape, &setup.axes_net)?;
         if results.prob_shape.len() != setup.axes_net.len()
             || results.dist_shape.len() != setup.axes_net.len()
-            || results.prob.len() != results.prob_shape.iter().product::<usize>()
-            || results.dist.len() != results.dist_shape.iter().product::<usize>()
+            || Some(results.prob.len()) != crate::element_count(results.prob_shape.as_ref())
+            || Some(results.dist.len()) != crate::element_count(results.dist_shape.as_ref())
             || results.prob_shape[setup.channel] != 1
             || results.dist_shape[setup.channel] != self.config.n_rays
         {
@@ -4549,7 +4767,7 @@ impl StarDist3D {
                 .prob_class_shape
                 .ok_or(StarDistPredictError::MissingClassOutput)?;
             if class_shape.len() != setup.axes_net.len()
-                || class_values.len() != class_shape.iter().product::<usize>()
+                || Some(class_values.len()) != crate::element_count(class_shape.as_ref())
             {
                 return Err(StarDistPredictError::OutputShapeMismatch);
             }
@@ -4627,6 +4845,10 @@ impl StarDist3D {
         self._predict_generator(img, img_shape, axes, n_tiles, predict_direct)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn _predict_sparse_generator<F>(
         &self,
         img: &[f32],
@@ -4642,15 +4864,15 @@ impl StarDist3D {
     {
         let prob_thresh = prob_thresh.unwrap_or(self.thresholds.prob);
         let setup = self._predict_setup(img, img_shape, axes, n_tiles)?;
-        if setup.n_tiles.iter().product::<usize>() > 1 {
+        if setup.n_tiles.iter().any(|&count| count > 1) {
             return Err(StarDistPredictError::TiledPredictionUnsupported);
         }
 
         let results = predict_direct(&setup.x, &setup.x_shape, &setup.axes_net)?;
         if results.prob_shape.len() != setup.axes_net.len()
             || results.dist_shape.len() != setup.axes_net.len()
-            || results.prob.len() != results.prob_shape.iter().product::<usize>()
-            || results.dist.len() != results.dist_shape.iter().product::<usize>()
+            || Some(results.prob.len()) != crate::element_count(results.prob_shape.as_ref())
+            || Some(results.dist.len()) != crate::element_count(results.dist_shape.as_ref())
             || results.prob_shape[setup.channel] != 1
             || results.dist_shape[setup.channel] != self.config.n_rays
         {
@@ -4776,7 +4998,7 @@ impl StarDist3D {
                 .prob_class_shape
                 .ok_or(StarDistPredictError::MissingClassOutput)?;
             if class_shape.len() != setup.axes_net.len()
-                || class_values.len() != class_shape.iter().product::<usize>()
+                || Some(class_values.len()) != crate::element_count(class_shape.as_ref())
             {
                 return Err(StarDistPredictError::OutputShapeMismatch);
             }
@@ -4833,6 +5055,10 @@ impl StarDist3D {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn predict_sparse<F>(
         &self,
         img: &[f32],
@@ -5019,6 +5245,10 @@ impl StarDist3D {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn train(
         &self,
         x_len: usize,
@@ -5128,6 +5358,10 @@ impl StarDist3D {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn _instances_from_prediction(
         &self,
         img_shape: [usize; 3],
@@ -5176,7 +5410,7 @@ impl StarDist3D {
         let (class_prob, class_prob_channels, class_id) = if let Some((prob_class, channels)) =
             prob_class
         {
-            if channels == 0 {
+            if channels == 0 || pointsi.len() > prob_class.len() / channels {
                 return Err(StarDist3DPostprocessError::ClassProbShapeMismatch);
             }
             let mut selected = Vec::with_capacity(pointsi.len() * channels);
@@ -5189,7 +5423,14 @@ impl StarDist3D {
                     selected.extend_from_slice(&prob_class[start..start + channels]);
                 }
             } else {
-                if prob_class.len() != prob_shape[0] * prob_shape[1] * prob_shape[2] * channels {
+                if Some(prob_class.len())
+                    != crate::element_count(&[
+                        prob_shape[0],
+                        prob_shape[1],
+                        prob_shape[2],
+                        channels,
+                    ])
+                {
                     return Err(StarDist3DPostprocessError::ClassProbShapeMismatch);
                 }
                 for p in &pointsi {
@@ -5219,7 +5460,10 @@ impl StarDist3D {
         };
 
         if let Some(scale) = scale {
-            if scale.z == 0.0 || scale.y == 0.0 || scale.x == 0.0 {
+            if [scale.z, scale.y, scale.x]
+                .iter()
+                .any(|&v| v <= 0. || !v.is_finite() || !v.recip().is_finite())
+            {
                 return Err(StarDist3DPostprocessError::InvalidScale);
             }
             let rescale = [1.0 / scale.z, 1.0 / scale.y, 1.0 / scale.x];
@@ -5292,6 +5536,10 @@ impl StarDist3D {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn _predict_instances_generator<F>(
         &self,
         img: &[f32],
@@ -5429,6 +5677,10 @@ impl StarDist3D {
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn predict_instances<F>(
         &self,
         img: &[f32],
@@ -5473,6 +5725,10 @@ impl StarDist3D {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn predict_instances_big<T, F>(
         &self,
         img: &[T],
@@ -5493,7 +5749,7 @@ impl StarDist3D {
         ) -> Result<StarDistBigPrediction, StarDistPredictInstancesBigError>,
     {
         let n = img_shape.len();
-        if img.len() != img_shape.iter().product::<usize>() {
+        if img_shape.contains(&0) || Some(img.len()) != crate::element_count(img_shape) {
             return Err(StarDistPredictInstancesBigError::ShapeMismatch);
         }
         if axes.chars().count() != n
@@ -5547,7 +5803,7 @@ impl StarDist3D {
         let blocks =
             crate::BlockND::cover(img_shape, axes, &block_size, &min_overlap, &context, &grid)?;
         let mut labels_out = if let Some(labels_out) = labels_out {
-            if labels_out.len() != shape_out.iter().product::<usize>() {
+            if Some(labels_out.len()) != crate::element_count(shape_out.as_ref()) {
                 return Err(StarDistPredictInstancesBigError::LabelsOutShapeMismatch);
             }
             Some(labels_out)
@@ -5609,12 +5865,11 @@ impl StarDist3D {
             let mut object_count = object_count.len();
 
             for (key, value) in filtered_polys.entries {
-                if key == "prob" {
-                    if let crate::BigPolysValue::F32 { shape, .. } = &value {
-                        if !shape.is_empty() {
-                            object_count = shape[0];
-                        }
-                    }
+                if key == "prob"
+                    && let crate::BigPolysValue::F32 { shape, .. } = &value
+                    && !shape.is_empty()
+                {
+                    object_count = shape[0];
                 }
                 let is_object_key = crate::OBJECT_KEYS.contains(&key.as_str());
                 let mut existing_index = None;
@@ -5636,7 +5891,7 @@ impl StarDist3D {
                             ) => {
                                 if shape_out.len() != shape.len()
                                     || shape_out[1..] != shape[1..]
-                                    || values.len() != shape.iter().product::<usize>()
+                                    || Some(values.len()) != crate::element_count(shape.as_ref())
                                 {
                                     return Err(crate::BigError::PolysShapeMismatch.into());
                                 }
@@ -5652,7 +5907,7 @@ impl StarDist3D {
                             ) => {
                                 if shape_out.len() != shape.len()
                                     || shape_out[1..] != shape[1..]
-                                    || values.len() != shape.iter().product::<usize>()
+                                    || Some(values.len()) != crate::element_count(shape.as_ref())
                                 {
                                     return Err(crate::BigError::PolysShapeMismatch.into());
                                 }
@@ -5668,7 +5923,7 @@ impl StarDist3D {
                             ) => {
                                 if shape_out.len() != shape.len()
                                     || shape_out[1..] != shape[1..]
-                                    || values.len() != shape.iter().product::<usize>()
+                                    || Some(values.len()) != crate::element_count(shape.as_ref())
                                 {
                                     return Err(crate::BigError::PolysShapeMismatch.into());
                                 }
@@ -5684,7 +5939,7 @@ impl StarDist3D {
                             ) => {
                                 if shape_out.len() != shape.len()
                                     || shape_out[1..] != shape[1..]
-                                    || values.len() != shape.iter().product::<usize>()
+                                    || Some(values.len()) != crate::element_count(shape.as_ref())
                                 {
                                     return Err(crate::BigError::PolysShapeMismatch.into());
                                 }
@@ -5766,6 +6021,8 @@ pub mod candle {
 
     #[derive(Debug, thiserror::Error)]
     pub enum CandleBuildError {
+        #[error("invalid network dimensions")]
+        InvalidDimensions,
         #[error("unsupported Candle backbone {0}")]
         UnsupportedBackbone(String),
         #[error("resnet_n_conv_per_block must be at least 2")]
@@ -5849,6 +6106,21 @@ pub mod candle {
         }
 
         pub fn forward(&self, input: &Tensor) -> CandleResult<Tensor> {
+            let (out_channels, _in_channels, kernel_d, kernel_h, kernel_w) = self.weight.dims5()?;
+            let (batch, _input_channels, depth, height, width) = input.dims5()?;
+            let output_size = |axis: usize, len: usize, kernel: usize| {
+                self.config.padding[axis]
+                    .checked_mul(2)
+                    .and_then(|pad| len.checked_add(pad))
+                    .and_then(|n| n.checked_sub(kernel))
+                    .and_then(|n| n.checked_div(self.config.stride[axis]))
+                    .and_then(|n| n.checked_add(1))
+                    .filter(|_| kernel > 0)
+                    .ok_or_else(|| CandleError::Msg("invalid convolution dimensions".into()))
+            };
+            let out_depth = output_size(0, depth, kernel_d)?;
+            let out_height = output_size(1, height, kernel_h)?;
+            let out_width = output_size(2, width, kernel_w)?;
             if self.config.padding[0] == self.config.padding[1]
                 && self.config.padding[1] == self.config.padding[2]
                 && self.config.stride[0] == self.config.stride[1]
@@ -5866,17 +6138,6 @@ pub mod candle {
                 .forward(input);
             }
 
-            let (out_channels, _in_channels, kernel_d, _kernel_h, _kernel_w) =
-                self.weight.dims5()?;
-            let (batch, _input_channels, depth, height, width) = input.dims5()?;
-            let out_depth =
-                (depth + 2 * self.config.padding[0] - kernel_d) / self.config.stride[0] + 1;
-            let out_height = (height + 2 * self.config.padding[1] - self.weight.dim(3)?)
-                / self.config.stride[1]
-                + 1;
-            let out_width = (width + 2 * self.config.padding[2] - self.weight.dim(4)?)
-                / self.config.stride[2]
-                + 1;
             let conv2d_config = Conv2dConfig {
                 padding: self.config.padding[1],
                 stride: self.config.stride[1],
@@ -6116,14 +6377,20 @@ pub mod candle {
     }
 
     impl StarDist2D {
-        pub fn init(config: crate::Config2D, device: &Device) -> Self {
-            Self::try_init(config, device).expect("unsupported Candle StarDist2D config")
+        pub fn init(config: crate::Config2D, device: &Device) -> Result<Self, CandleBuildError> {
+            Self::try_init(config, device)
         }
 
         pub fn try_init(
             config: crate::Config2D,
             device: &Device,
         ) -> Result<Self, CandleBuildError> {
+            if !config.valid_dimensions() {
+                return Err(CandleBuildError::InvalidDimensions);
+            }
+            if config.grid.iter().any(|g| !g.is_power_of_two()) {
+                return Err(CandleBuildError::UnsupportedGrid);
+            }
             if config.backbone != "unet" {
                 return Err(CandleBuildError::UnsupportedBackbone(
                     config.backbone.clone(),
@@ -6139,8 +6406,8 @@ pub mod candle {
                     if config.grid[1] > pooled[1] { 2 } else { 1 },
                 ];
                 if pool == [1, 1]
-                    || config.grid[0] % (pooled[0] * pool[0]) != 0
-                    || config.grid[1] % (pooled[1] * pool[1]) != 0
+                    || !config.grid[0].is_multiple_of(pooled[0] * pool[0])
+                    || !config.grid[1].is_multiple_of(pooled[1] * pool[1])
                 {
                     return Err(CandleBuildError::UnsupportedGrid);
                 }
@@ -6425,8 +6692,7 @@ pub mod candle {
             device: &Device,
         ) -> Result<Self, CandleWeightError> {
             let mut channels = self.config.n_channel_in;
-            let mut auto_conv_index = 1usize;
-            for conv in &mut self.pre_pool_convs {
+            for (auto_conv_index, conv) in (1usize..).zip(self.pre_pool_convs.iter_mut()) {
                 let out_channels = self.config.unet_n_filter_base;
                 let name = format!("conv2d_{auto_conv_index}/conv2d_{auto_conv_index}");
                 load_conv2d(
@@ -6442,7 +6708,6 @@ pub mod candle {
                     device,
                 )?;
                 channels = out_channels;
-                auto_conv_index += 1;
             }
             for (level_index, level) in self.down_levels.iter_mut().enumerate() {
                 let out_channels = unet_channels(self.config.unet_n_filter_base, level_index);
@@ -6600,14 +6865,20 @@ pub mod candle {
     }
 
     impl StarDist3D {
-        pub fn init(config: crate::Config3D, device: &Device) -> Self {
-            Self::try_init(config, device).expect("unsupported Candle StarDist3D config")
+        pub fn init(config: crate::Config3D, device: &Device) -> Result<Self, CandleBuildError> {
+            Self::try_init(config, device)
         }
 
         pub fn try_init(
             config: crate::Config3D,
             device: &Device,
         ) -> Result<Self, CandleBuildError> {
+            if !config.valid_dimensions() {
+                return Err(CandleBuildError::InvalidDimensions);
+            }
+            if config.grid.iter().any(|g| !g.is_power_of_two()) {
+                return Err(CandleBuildError::UnsupportedGrid);
+            }
             if config.backbone == "unet" {
                 return Self::try_init_unet(config, device);
             }
@@ -6645,9 +6916,9 @@ pub mod candle {
                 if pool == [1, 1, 1] && pooled != config.grid {
                     return Err(CandleBuildError::UnsupportedGrid);
                 }
-                if config.grid[0] % (pooled[0] * pool[0]) != 0
-                    || config.grid[1] % (pooled[1] * pool[1]) != 0
-                    || config.grid[2] % (pooled[2] * pool[2]) != 0
+                if !config.grid[0].is_multiple_of(pooled[0] * pool[0])
+                    || !config.grid[1].is_multiple_of(pooled[1] * pool[1])
+                    || !config.grid[2].is_multiple_of(pooled[2] * pool[2])
                 {
                     return Err(CandleBuildError::UnsupportedGrid);
                 }
@@ -6812,9 +7083,9 @@ pub mod candle {
                     if config.grid[2] > pooled[2] { 2 } else { 1 },
                 ];
                 if pool == [1, 1, 1]
-                    || config.grid[0] % (pooled[0] * pool[0]) != 0
-                    || config.grid[1] % (pooled[1] * pool[1]) != 0
-                    || config.grid[2] % (pooled[2] * pool[2]) != 0
+                    || !config.grid[0].is_multiple_of(pooled[0] * pool[0])
+                    || !config.grid[1].is_multiple_of(pooled[1] * pool[1])
+                    || !config.grid[2].is_multiple_of(pooled[2] * pool[2])
                 {
                     return Err(CandleBuildError::UnsupportedGrid);
                 }
@@ -7084,8 +7355,7 @@ pub mod candle {
         ) -> Result<Self, CandleWeightError> {
             if self.config.backbone == "unet" {
                 let mut channels = self.config.n_channel_in;
-                let mut auto_conv_index = 1usize;
-                for conv in &mut self.unet_pre_pool_convs {
+                for (auto_conv_index, conv) in (1usize..).zip(self.unet_pre_pool_convs.iter_mut()) {
                     let out_channels = self.config.unet_n_filter_base;
                     let name = format!("conv3d_{auto_conv_index}/conv3d_{auto_conv_index}");
                     load_conv3d(
@@ -7102,7 +7372,6 @@ pub mod candle {
                         device,
                     )?;
                     channels = out_channels;
-                    auto_conv_index += 1;
                 }
                 for (level_index, level) in self.unet_down_levels.iter_mut().enumerate() {
                     let out_channels = unet_channels(self.config.unet_n_filter_base, level_index);
@@ -7571,6 +7840,8 @@ pub mod burn {
 
     #[derive(Debug, thiserror::Error)]
     pub enum BurnBuildError {
+        #[error("invalid network dimensions")]
+        InvalidDimensions,
         #[error("unsupported Burn backbone {0}")]
         UnsupportedBackbone(String),
         #[error("resnet_n_conv_per_block must be at least 2")]
@@ -7790,10 +8061,10 @@ pub mod burn {
             if epoch < val_loss.len() {
                 values.push(("val_loss", val_loss[epoch]));
             }
-            if let Some(learning_rates) = learning_rates {
-                if epoch < learning_rates.len() {
-                    values.push(("lr", learning_rates[epoch] as f32));
-                }
+            if let Some(learning_rates) = learning_rates
+                && epoch < learning_rates.len()
+            {
+                values.push(("lr", learning_rates[epoch] as f32));
             }
             for (tag, scalar) in values {
                 let mut summary_value = Vec::<u8>::new();
@@ -7953,7 +8224,10 @@ pub mod burn {
         };
 
         for (image_index, (image, [height, width])) in images.iter().enumerate() {
-            if *height == 0 || *width == 0 || image.len() != height * width {
+            if *height == 0
+                || *width == 0
+                || Some(image.len()) != crate::element_count(&[*height, *width])
+            {
                 return Err(BurnTrainError::InvalidTensorBoardImage);
             }
             let mut min_value = f32::INFINITY;
@@ -8067,18 +8341,20 @@ pub mod burn {
         device: &Device,
     ) -> Result<StarDistData2DBatchTensors, BurnTrainError> {
         let [batch_n, height, width, channels] = batch.x_shape;
-        if batch.x.len() != batch_n * height * width * channels {
+        if Some(batch.x.len()) != crate::element_count(&[batch_n, height, width, channels]) {
             return Err(BurnTrainError::ShapeMismatch);
         }
         let [prob_batch, prob_h, prob_w, prob_c] = batch.prob_shape;
         if prob_batch != batch_n
             || prob_c != 1
-            || batch.prob.len() != prob_batch * prob_h * prob_w * prob_c
+            || Some(batch.prob.len()) != crate::element_count(&[prob_batch, prob_h, prob_w, prob_c])
         {
             return Err(BurnTrainError::ShapeMismatch);
         }
         let [dist_batch, dist_h, dist_w, dist_c] = batch.dist_shape;
-        if dist_batch != batch_n || batch.dist.len() != dist_batch * dist_h * dist_w * dist_c {
+        if dist_batch != batch_n
+            || Some(batch.dist.len()) != crate::element_count(&[dist_batch, dist_h, dist_w, dist_c])
+        {
             return Err(BurnTrainError::ShapeMismatch);
         }
 
@@ -8119,7 +8395,8 @@ pub mod burn {
                 .ok_or(BurnTrainError::ShapeMismatch)?;
             let [class_batch, class_h, class_w, class_c] = shape;
             if class_batch != batch_n
-                || prob_class.len() != class_batch * class_h * class_w * class_c
+                || Some(prob_class.len())
+                    != crate::element_count(&[class_batch, class_h, class_w, class_c])
             {
                 return Err(BurnTrainError::ShapeMismatch);
             }
@@ -8167,19 +8444,21 @@ pub mod burn {
         device: &Device,
     ) -> Result<StarDistData3DBatchTensors, BurnTrainError> {
         let [batch_n, depth, height, width, channels] = batch.x_shape;
-        if batch.x.len() != batch_n * depth * height * width * channels {
+        if Some(batch.x.len()) != crate::element_count(&[batch_n, depth, height, width, channels]) {
             return Err(BurnTrainError::ShapeMismatch);
         }
         let [prob_batch, prob_d, prob_h, prob_w, prob_c] = batch.prob_shape;
         if prob_batch != batch_n
             || prob_c != 1
-            || batch.prob.len() != prob_batch * prob_d * prob_h * prob_w * prob_c
+            || Some(batch.prob.len())
+                != crate::element_count(&[prob_batch, prob_d, prob_h, prob_w, prob_c])
         {
             return Err(BurnTrainError::ShapeMismatch);
         }
         let [dist_batch, dist_d, dist_h, dist_w, dist_c] = batch.dist_shape;
         if dist_batch != batch_n
-            || batch.dist.len() != dist_batch * dist_d * dist_h * dist_w * dist_c
+            || Some(batch.dist.len())
+                != crate::element_count(&[dist_batch, dist_d, dist_h, dist_w, dist_c])
         {
             return Err(BurnTrainError::ShapeMismatch);
         }
@@ -8231,7 +8510,8 @@ pub mod burn {
                 .ok_or(BurnTrainError::ShapeMismatch)?;
             let [class_batch, class_d, class_h, class_w, class_c] = shape;
             if class_batch != batch_n
-                || prob_class.len() != class_batch * class_d * class_h * class_w * class_c
+                || Some(prob_class.len())
+                    != crate::element_count(&[class_batch, class_d, class_h, class_w, class_c])
             {
                 return Err(BurnTrainError::ShapeMismatch);
             }
@@ -8535,15 +8815,15 @@ pub mod burn {
         path: P,
     ) -> Result<(), ::burn::store::RecordError> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    ::burn::store::RecordError::Io(format!(
-                        "cannot create '{}': {error}",
-                        parent.display()
-                    ))
-                })?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                ::burn::store::RecordError::Io(format!(
+                    "cannot create '{}': {error}",
+                    parent.display()
+                ))
+            })?;
         }
         model.into_record().save(path)
     }
@@ -8576,6 +8856,10 @@ pub mod burn {
         Ok((model, loss))
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn stardist_2d_fit_batches(
         mut model: StarDist2D,
         optimizer: &mut ModuleOptimizer,
@@ -8668,14 +8952,14 @@ pub mod burn {
                 history.val_loss.push(val_loss[0]);
             }
             if let Some(checkpoint) = &checkpoint {
-                if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss) {
-                    if val_loss < best_loss {
-                        best_loss = val_loss;
-                        save_checkpoint(model.clone(), best)?;
-                        let mut path = PathBuf::from(best);
-                        path.set_extension("bpk");
-                        history.checkpoint_files.push(path.display().to_string());
-                    }
+                if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss)
+                    && val_loss < best_loss
+                {
+                    best_loss = val_loss;
+                    save_checkpoint(model.clone(), best)?;
+                    let mut path = PathBuf::from(best);
+                    path.set_extension("bpk");
+                    history.checkpoint_files.push(path.display().to_string());
                 }
                 if let Some(epoch) = &checkpoint.epoch {
                     save_checkpoint(model.clone(), epoch)?;
@@ -8705,10 +8989,10 @@ pub mod burn {
                 path.set_extension("bpk");
                 history.checkpoint_files.push(path.display().to_string());
             }
-            if let Some(best) = &checkpoint.best {
-                if best_loss.is_finite() {
-                    model = model.load_record(ModuleRecord::load(best)?);
-                }
+            if let Some(best) = &checkpoint.best
+                && best_loss.is_finite()
+            {
+                model = model.load_record(ModuleRecord::load(best)?);
             }
         }
         if let Some(tensorboard) = &tensorboard {
@@ -8724,6 +9008,10 @@ pub mod burn {
         Ok((model, history))
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn stardist_3d_fit_batches(
         mut model: StarDist3D,
         optimizer: &mut ModuleOptimizer,
@@ -8816,14 +9104,14 @@ pub mod burn {
                 history.val_loss.push(val_loss[0]);
             }
             if let Some(checkpoint) = &checkpoint {
-                if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss) {
-                    if val_loss < best_loss {
-                        best_loss = val_loss;
-                        save_checkpoint(model.clone(), best)?;
-                        let mut path = PathBuf::from(best);
-                        path.set_extension("bpk");
-                        history.checkpoint_files.push(path.display().to_string());
-                    }
+                if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss)
+                    && val_loss < best_loss
+                {
+                    best_loss = val_loss;
+                    save_checkpoint(model.clone(), best)?;
+                    let mut path = PathBuf::from(best);
+                    path.set_extension("bpk");
+                    history.checkpoint_files.push(path.display().to_string());
                 }
                 if let Some(epoch) = &checkpoint.epoch {
                     save_checkpoint(model.clone(), epoch)?;
@@ -8853,10 +9141,10 @@ pub mod burn {
                 path.set_extension("bpk");
                 history.checkpoint_files.push(path.display().to_string());
             }
-            if let Some(best) = &checkpoint.best {
-                if best_loss.is_finite() {
-                    model = model.load_record(ModuleRecord::load(best)?);
-                }
+            if let Some(best) = &checkpoint.best
+                && best_loss.is_finite()
+            {
+                model = model.load_record(ModuleRecord::load(best)?);
             }
         }
         if let Some(tensorboard) = &tensorboard {
@@ -8872,6 +9160,19 @@ pub mod burn {
         Ok((model, history))
     }
 
+    pub type ValidationData2D<'a> = (
+        crate::StarDistData2D,
+        &'a [&'a [f32]],
+        &'a [[usize; 3]],
+        &'a [&'a [i32]],
+        &'a [[usize; 2]],
+        usize,
+    );
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn stardist_2d_fit_images(
         mut model: StarDist2D,
         optimizer: &mut ModuleOptimizer,
@@ -8880,14 +9181,7 @@ pub mod burn {
         x_shapes: &[[usize; 3]],
         y_images: &[&[i32]],
         y_shapes: &[[usize; 2]],
-        validation_data: Option<(
-            crate::StarDistData2D,
-            &[&[f32]],
-            &[[usize; 3]],
-            &[&[i32]],
-            &[[usize; 2]],
-            usize,
-        )>,
+        validation_data: Option<ValidationData2D<'_>>,
         epochs: usize,
         steps_per_epoch: usize,
         batch_size: usize,
@@ -8947,7 +9241,10 @@ pub mod burn {
             )?;
             if tensorboard.is_some() {
                 let [batch_n, height, width, channels] = val_batch.x_shape;
-                if channels == 0 || val_batch.x.len() != batch_n * height * width * channels {
+                if channels == 0
+                    || Some(val_batch.x.len())
+                        != crate::element_count(&[batch_n, height, width, channels])
+                {
                     return Err(BurnTrainError::ShapeMismatch);
                 }
                 for sample in 0..batch_n.min(3) {
@@ -9054,14 +9351,14 @@ pub mod burn {
                 history.val_loss.push(val_loss[0]);
             }
             if let Some(checkpoint) = &checkpoint {
-                if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss) {
-                    if val_loss < best_loss {
-                        best_loss = val_loss;
-                        save_checkpoint(model.clone(), best)?;
-                        let mut path = PathBuf::from(best);
-                        path.set_extension("bpk");
-                        history.checkpoint_files.push(path.display().to_string());
-                    }
+                if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss)
+                    && val_loss < best_loss
+                {
+                    best_loss = val_loss;
+                    save_checkpoint(model.clone(), best)?;
+                    let mut path = PathBuf::from(best);
+                    path.set_extension("bpk");
+                    history.checkpoint_files.push(path.display().to_string());
                 }
                 if let Some(epoch) = &checkpoint.epoch {
                     save_checkpoint(model.clone(), epoch)?;
@@ -9091,10 +9388,10 @@ pub mod burn {
                 path.set_extension("bpk");
                 history.checkpoint_files.push(path.display().to_string());
             }
-            if let Some(best) = &checkpoint.best {
-                if best_loss.is_finite() {
-                    model = model.load_record(ModuleRecord::load(best)?);
-                }
+            if let Some(best) = &checkpoint.best
+                && best_loss.is_finite()
+            {
+                model = model.load_record(ModuleRecord::load(best)?);
             }
         }
         if let Some(tensorboard) = &tensorboard {
@@ -9122,6 +9419,19 @@ pub mod burn {
         Ok((model, history))
     }
 
+    pub type ValidationData3D<'a> = (
+        crate::StarDistData3D,
+        &'a [&'a [f32]],
+        &'a [[usize; 4]],
+        &'a [&'a [i32]],
+        &'a [[usize; 3]],
+        usize,
+    );
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     pub fn stardist_3d_fit_images(
         mut model: StarDist3D,
         optimizer: &mut ModuleOptimizer,
@@ -9130,14 +9440,7 @@ pub mod burn {
         x_shapes: &[[usize; 4]],
         y_images: &[&[i32]],
         y_shapes: &[[usize; 3]],
-        validation_data: Option<(
-            crate::StarDistData3D,
-            &[&[f32]],
-            &[[usize; 4]],
-            &[&[i32]],
-            &[[usize; 3]],
-            usize,
-        )>,
+        validation_data: Option<ValidationData3D<'_>>,
         epochs: usize,
         steps_per_epoch: usize,
         batch_size: usize,
@@ -9197,7 +9500,9 @@ pub mod burn {
             )?;
             if tensorboard.is_some() {
                 let [batch_n, depth, height, width, channels] = val_batch.x_shape;
-                if channels == 0 || val_batch.x.len() != batch_n * depth * height * width * channels
+                if channels == 0
+                    || Some(val_batch.x.len())
+                        != crate::element_count(&[batch_n, depth, height, width, channels])
                 {
                     return Err(BurnTrainError::ShapeMismatch);
                 }
@@ -9309,14 +9614,14 @@ pub mod burn {
                 history.val_loss.push(val_loss[0]);
             }
             if let Some(checkpoint) = &checkpoint {
-                if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss) {
-                    if val_loss < best_loss {
-                        best_loss = val_loss;
-                        save_checkpoint(model.clone(), best)?;
-                        let mut path = PathBuf::from(best);
-                        path.set_extension("bpk");
-                        history.checkpoint_files.push(path.display().to_string());
-                    }
+                if let (Some(best), Some(val_loss)) = (&checkpoint.best, current_val_loss)
+                    && val_loss < best_loss
+                {
+                    best_loss = val_loss;
+                    save_checkpoint(model.clone(), best)?;
+                    let mut path = PathBuf::from(best);
+                    path.set_extension("bpk");
+                    history.checkpoint_files.push(path.display().to_string());
                 }
                 if let Some(epoch) = &checkpoint.epoch {
                     save_checkpoint(model.clone(), epoch)?;
@@ -9346,10 +9651,10 @@ pub mod burn {
                 path.set_extension("bpk");
                 history.checkpoint_files.push(path.display().to_string());
             }
-            if let Some(best) = &checkpoint.best {
-                if best_loss.is_finite() {
-                    model = model.load_record(ModuleRecord::load(best)?);
-                }
+            if let Some(best) = &checkpoint.best
+                && best_loss.is_finite()
+            {
+                model = model.load_record(ModuleRecord::load(best)?);
             }
         }
         if let Some(tensorboard) = &tensorboard {
@@ -9378,11 +9683,17 @@ pub mod burn {
     }
 
     impl StarDist2D {
-        pub fn init(config: crate::Config2D, device: &Device) -> Self {
-            Self::try_init(config, device).expect("unsupported Burn StarDist2D config")
+        pub fn init(config: crate::Config2D, device: &Device) -> Result<Self, BurnBuildError> {
+            Self::try_init(config, device)
         }
 
         pub fn try_init(config: crate::Config2D, device: &Device) -> Result<Self, BurnBuildError> {
+            if !config.valid_dimensions() {
+                return Err(BurnBuildError::InvalidDimensions);
+            }
+            if config.grid.iter().any(|g| !g.is_power_of_two()) {
+                return Err(BurnBuildError::UnsupportedGrid);
+            }
             if config.backbone != "unet" {
                 return Err(BurnBuildError::UnsupportedBackbone(config.backbone.clone()));
             }
@@ -9396,8 +9707,8 @@ pub mod burn {
                     if config.grid[1] > pooled[1] { 2 } else { 1 },
                 ];
                 if pool == [1, 1]
-                    || config.grid[0] % (pooled[0] * pool[0]) != 0
-                    || config.grid[1] % (pooled[1] * pool[1]) != 0
+                    || !config.grid[0].is_multiple_of(pooled[0] * pool[0])
+                    || !config.grid[1].is_multiple_of(pooled[1] * pool[1])
                 {
                     return Err(BurnBuildError::UnsupportedGrid);
                 }
@@ -9605,8 +9916,7 @@ pub mod burn {
             device: &Device,
         ) -> Result<Self, BurnWeightError> {
             let mut channels = self.config.n_channel_in;
-            let mut auto_conv_index = 1usize;
-            for conv in &mut self.pre_pool_convs {
+            for (auto_conv_index, conv) in (1usize..).zip(self.pre_pool_convs.iter_mut()) {
                 let out_channels = self.config.unet_n_filter_base;
                 let name = format!("conv2d_{auto_conv_index}/conv2d_{auto_conv_index}");
                 load_conv2d(
@@ -9622,7 +9932,6 @@ pub mod burn {
                     device,
                 )?;
                 channels = out_channels;
-                auto_conv_index += 1;
             }
             for (level_index, level) in self.down_levels.iter_mut().enumerate() {
                 let out_channels = unet_channels(self.config.unet_n_filter_base, level_index);
@@ -9780,14 +10089,23 @@ pub mod burn {
     }
 
     impl StarDist3D {
-        pub fn init(config: crate::config::Config3D, device: &Device) -> Self {
-            Self::try_init(config, device).expect("unsupported Burn StarDist3D config")
+        pub fn init(
+            config: crate::config::Config3D,
+            device: &Device,
+        ) -> Result<Self, BurnBuildError> {
+            Self::try_init(config, device)
         }
 
         pub fn try_init(
             config: crate::config::Config3D,
             device: &Device,
         ) -> Result<Self, BurnBuildError> {
+            if !config.valid_dimensions() {
+                return Err(BurnBuildError::InvalidDimensions);
+            }
+            if config.grid.iter().any(|g| !g.is_power_of_two()) {
+                return Err(BurnBuildError::UnsupportedGrid);
+            }
             if config.backbone == "unet" {
                 return Self::try_init_unet(config, device);
             }
@@ -9815,9 +10133,9 @@ pub mod burn {
                 if pool == [1, 1, 1] && pooled != config.grid {
                     return Err(BurnBuildError::UnsupportedGrid);
                 }
-                if config.grid[0] % (pooled[0] * pool[0]) != 0
-                    || config.grid[1] % (pooled[1] * pool[1]) != 0
-                    || config.grid[2] % (pooled[2] * pool[2]) != 0
+                if !config.grid[0].is_multiple_of(pooled[0] * pool[0])
+                    || !config.grid[1].is_multiple_of(pooled[1] * pool[1])
+                    || !config.grid[2].is_multiple_of(pooled[2] * pool[2])
                 {
                     return Err(BurnBuildError::UnsupportedGrid);
                 }
@@ -9945,9 +10263,9 @@ pub mod burn {
                     if config.grid[2] > pooled[2] { 2 } else { 1 },
                 ];
                 if pool == [1, 1, 1]
-                    || config.grid[0] % (pooled[0] * pool[0]) != 0
-                    || config.grid[1] % (pooled[1] * pool[1]) != 0
-                    || config.grid[2] % (pooled[2] * pool[2]) != 0
+                    || !config.grid[0].is_multiple_of(pooled[0] * pool[0])
+                    || !config.grid[1].is_multiple_of(pooled[1] * pool[1])
+                    || !config.grid[2].is_multiple_of(pooled[2] * pool[2])
                 {
                     return Err(BurnBuildError::UnsupportedGrid);
                 }
@@ -10188,8 +10506,7 @@ pub mod burn {
         ) -> Result<Self, BurnWeightError> {
             if self.config.backbone == "unet" {
                 let mut channels = self.config.n_channel_in;
-                let mut auto_conv_index = 1usize;
-                for conv in &mut self.unet_pre_pool_convs {
+                for (auto_conv_index, conv) in (1usize..).zip(self.unet_pre_pool_convs.iter_mut()) {
                     let out_channels = self.config.unet_n_filter_base;
                     let name = format!("conv3d_{auto_conv_index}/conv3d_{auto_conv_index}");
                     load_conv3d(
@@ -10206,7 +10523,6 @@ pub mod burn {
                         device,
                     )?;
                     channels = out_channels;
-                    auto_conv_index += 1;
                 }
                 for (level_index, level) in self.unet_down_levels.iter_mut().enumerate() {
                     let out_channels = unet_channels(self.config.unet_n_filter_base, level_index);
@@ -10987,7 +11303,7 @@ mod tests {
                     assert_eq!(x.len(), 2 * 4 * 6);
                     let prob_shape = vec![2, 2, 2, 1];
                     let mut prob = vec![0.1f32; 2 * 2 * 2];
-                    prob[(1 * 2 + 1) * 2 + 1] = 0.75;
+                    prob[(2 + 1) * 2 + 1] = 0.75;
                     let dist_shape = vec![2, 2, 2, 4];
                     let dist = vec![3.0f32; 2 * 2 * 2 * 4];
                     Ok(StarDistDirectPrediction {
@@ -12158,7 +12474,7 @@ mod tests {
         config.train_loss_weights = vec![1.0, 0.2, 1.0];
         config.train_class_weights = vec![1.0, 1.0, 1.0];
 
-        let model = burn::StarDist2D::init(config, &device);
+        let model = burn::StarDist2D::init(config, &device).unwrap();
         let input = ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device);
         let outputs = model.forward(input);
         assert_eq!(outputs.prob.dims(), [1, 1, 32, 32]);
@@ -12176,7 +12492,7 @@ mod tests {
         config.train_loss_weights = vec![1.0, 0.2];
         config.train_background_reg = 0.0;
 
-        let model = burn::StarDist2D::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device).unwrap();
         let batch = burn::StarDistData2DBatchTensors {
             x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
             prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
@@ -12206,7 +12522,7 @@ mod tests {
         config.train_loss_weights = vec![1.0, 0.2];
         config.train_background_reg = 0.0;
 
-        let model = burn::StarDist2D::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device).unwrap();
         let batch = burn::StarDistData2DBatchTensors {
             x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
             prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
@@ -12253,7 +12569,7 @@ mod tests {
         reduce_lr.patience = 1;
         reduce_lr.min_delta = f32::MAX;
 
-        let model = burn::StarDist2D::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device).unwrap();
         let batch = burn::StarDistData2DBatchTensors {
             x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
             prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
@@ -12306,7 +12622,7 @@ mod tests {
             let _ = std::fs::remove_file(with_ext);
         }
 
-        let model = burn::StarDist2D::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device).unwrap();
         let batch = burn::StarDistData2DBatchTensors {
             x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
             prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
@@ -12373,7 +12689,7 @@ mod tests {
         }
         let _ = std::fs::remove_dir(&log_dir);
 
-        let model = burn::StarDist2D::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device).unwrap();
         let batch = burn::StarDistData2DBatchTensors {
             x: ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device),
             prob: ::burn::tensor::Tensor::<4>::zeros([1, 1, 32, 32], &device),
@@ -12481,7 +12797,7 @@ mod tests {
         }
         let _ = std::fs::remove_dir(&image_dir);
         let _ = std::fs::remove_dir(&log_dir);
-        let model = burn::StarDist2D::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device).unwrap();
         let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_2d_fit_images(
@@ -12566,9 +12882,7 @@ mod tests {
                 y[yy * 64 + xx] = 1;
             }
         }
-        for xx in 0..8 {
-            y[xx] = 2;
-        }
+        y[..8].fill(2);
         let x_images = [&x[..]];
         let y_images = [&y[..]];
         let x_shapes = [[64, 64, 1]];
@@ -12586,7 +12900,7 @@ mod tests {
                 Some(1),
             )
             .unwrap();
-        let model = burn::StarDist2D::init(config.clone(), &device);
+        let model = burn::StarDist2D::init(config.clone(), &device).unwrap();
         let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_2d_fit_images(
@@ -12625,7 +12939,7 @@ mod tests {
         config.train_loss_weights = vec![1.0, 0.2, 1.0];
         config.train_class_weights = vec![1.0, 1.0, 1.0];
 
-        let model = burn::StarDist3D::init(config, &device);
+        let model = burn::StarDist3D::init(config, &device).unwrap();
         let input = ::burn::tensor::Tensor::<5>::zeros([1, 1, 8, 16, 16], &device);
         let outputs = model.forward(input);
         assert_eq!(outputs.prob.dims(), [1, 1, 8, 8, 8]);
@@ -12698,7 +13012,7 @@ mod tests {
         }
         let _ = std::fs::remove_dir(&image_dir);
         let _ = std::fs::remove_dir(&log_dir);
-        let model = burn::StarDist3D::init(config.clone(), &device);
+        let model = burn::StarDist3D::init(config.clone(), &device).unwrap();
         let mut optimizer = ::burn::optim::AdamConfig::new().init();
 
         let (_model, history) = burn::stardist_3d_fit_images(
@@ -12874,7 +13188,7 @@ mod tests {
         assert_eq!(batch.dist_shape, [1, 3, 3, 5]);
         assert_eq!(batch.prob[4], 1.0);
         assert_eq!(batch.dist[4 * 5 + 4], 1.0);
-        assert_eq!(batch.dist[0 * 5 + 4], 0.0);
+        assert_eq!(batch.dist[4], 0.0);
     }
 
     #[test]
@@ -12901,7 +13215,7 @@ mod tests {
         let mut data = StarDistData3D::new(base, rays, None, None, None);
         let x = (0..27).map(|v| v as f32).collect::<Vec<_>>();
         let mut y = vec![0i32; 27];
-        y[(1 * 3 + 1) * 3 + 1] = 1;
+        y[(3 + 1) * 3 + 1] = 1;
         let batch = data
             .__getitem__(
                 &[0],
@@ -12917,7 +13231,7 @@ mod tests {
         assert_eq!(batch.x, x);
         assert_eq!(batch.prob_shape, [1, 3, 3, 3, 1]);
         assert_eq!(batch.dist_shape, [1, 3, 3, 3, 7]);
-        let center = (1 * 3 + 1) * 3 + 1;
+        let center = (3 + 1) * 3 + 1;
         assert_eq!(batch.prob[center], 1.0);
         assert_eq!(batch.dist[center * 7 + 6], 1.0);
         assert!(batch.prob_class.is_none());
@@ -12953,7 +13267,7 @@ mod tests {
         );
         let x = vec![1.0; 27];
         let mut y = vec![0i32; 27];
-        y[(1 * 3 + 1) * 3 + 1] = -1;
+        y[(3 + 1) * 3 + 1] = -1;
         let batch = data
             .__getitem__(
                 &[0],
@@ -12965,7 +13279,7 @@ mod tests {
                 11,
             )
             .unwrap();
-        let center = (1 * 3 + 1) * 3 + 1;
+        let center = (3 + 1) * 3 + 1;
         assert_eq!(batch.prob[center], -1.0);
         assert_eq!(batch.dist[center * 7 + 6], -1.0);
         assert_eq!(batch.prob_class_shape, Some([1, 3, 3, 3, 2]));
@@ -13182,7 +13496,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_2d_model_loads_keras_weights_and_runs_forward() {
-
         let weights_path = "stardist/models/examples/2D_demo/weights_best.h5";
         if !std::path::Path::new(weights_path).exists() {
             return;
@@ -13192,6 +13505,7 @@ mod tests {
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let model = burn::StarDist2D::init(config, &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input = ::burn::tensor::Tensor::<4>::zeros([1, 1, 64, 64], &device);
@@ -13203,7 +13517,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_2d_model_matches_python_fixture_when_available() {
-
         let fixture_path = "tests/fixtures/2d_demo_inference.npz";
         let weights_path = "stardist/models/examples/2D_demo/weights_best.h5";
         if !std::path::Path::new(fixture_path).exists() {
@@ -13219,6 +13532,7 @@ mod tests {
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_2d_inference_fixture(fixture_path).unwrap();
         let model = burn::StarDist2D::init(config, &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input = ::burn::tensor::Tensor::<4>::from_data(
@@ -13233,19 +13547,19 @@ mod tests {
 
         assert_eq!(fixture.prob_nchw.shape, vec![1, 1, 32, 32]);
         assert_eq!(fixture.dist_nchw.shape, vec![1, 32, 32, 32]);
-        for i in 0..prob.len() {
+        for (i, &observed) in prob.iter().enumerate() {
             assert!(
-                (prob[i] - fixture.prob_nchw.values[i]).abs() < 1e-4,
+                (observed - fixture.prob_nchw.values[i]).abs() < 1e-4,
                 "prob mismatch at {i}: rust={} python={}",
-                prob[i],
+                observed,
                 fixture.prob_nchw.values[i]
             );
         }
-        for i in 0..dist.len() {
+        for (i, &observed) in dist.iter().enumerate() {
             assert!(
-                (dist[i] - fixture.dist_nchw.values[i]).abs() < 1e-3,
+                (observed - fixture.dist_nchw.values[i]).abs() < 1e-3,
                 "dist mismatch at {i}: rust={} python={}",
-                dist[i],
+                observed,
                 fixture.dist_nchw.values[i]
             );
         }
@@ -13254,7 +13568,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_2d_model_matches_python_instances_fixture_when_available() {
-
         let fixture_path = "tests/fixtures/2d_demo_instances.npz";
         let weights_path = "stardist/models/examples/2D_demo/weights_best.h5";
         if !std::path::Path::new(fixture_path).exists() {
@@ -13270,6 +13583,7 @@ mod tests {
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_2d_instances_fixture(fixture_path).unwrap();
         let model = burn::StarDist2D::init(config.clone(), &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input = ::burn::tensor::Tensor::<4>::from_data(
@@ -13362,6 +13676,7 @@ mod tests {
             Config2D::from_json_file("assets/models/examples/2D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let model = candle::StarDist2D::init(config, &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input =
@@ -13390,6 +13705,7 @@ mod tests {
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_2d_inference_fixture(fixture_path).unwrap();
         let model = candle::StarDist2D::init(config, &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input =
@@ -13411,19 +13727,19 @@ mod tests {
 
         assert_eq!(fixture.prob_nchw.shape, vec![1, 1, 32, 32]);
         assert_eq!(fixture.dist_nchw.shape, vec![1, 32, 32, 32]);
-        for i in 0..prob.len() {
+        for (i, &observed) in prob.iter().enumerate() {
             assert!(
-                (prob[i] - fixture.prob_nchw.values[i]).abs() < 1e-4,
+                (observed - fixture.prob_nchw.values[i]).abs() < 1e-4,
                 "prob mismatch at {i}: rust={} python={}",
-                prob[i],
+                observed,
                 fixture.prob_nchw.values[i]
             );
         }
-        for i in 0..dist.len() {
+        for (i, &observed) in dist.iter().enumerate() {
             assert!(
-                (dist[i] - fixture.dist_nchw.values[i]).abs() < 1e-3,
+                (observed - fixture.dist_nchw.values[i]).abs() < 1e-3,
                 "dist mismatch at {i}: rust={} python={}",
-                dist[i],
+                observed,
                 fixture.dist_nchw.values[i]
             );
         }
@@ -13447,6 +13763,7 @@ mod tests {
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_2d_instances_fixture(fixture_path).unwrap();
         let model = candle::StarDist2D::init(config.clone(), &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input =
@@ -13546,6 +13863,7 @@ mod tests {
             crate::Config3D::from_json_file("assets/models/examples/3D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let model = candle::StarDist3D::init(config, &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input =
@@ -13638,9 +13956,11 @@ mod tests {
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_3d_inference_fixture(fixture_path).unwrap();
         let cpu_model = candle::StarDist3D::init(config.clone(), &cpu)
+            .unwrap()
             .load_keras_weights(&weights, &cpu)
             .unwrap();
         let cuda_model = candle::StarDist3D::init(config, &cuda)
+            .unwrap()
             .load_keras_weights(&weights, &cuda)
             .unwrap();
         let input_cpu = ::candle_core::Tensor::from_vec(
@@ -13786,6 +14106,7 @@ mod tests {
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_3d_inference_fixture(fixture_path).unwrap();
         let model = candle::StarDist3D::init(config, &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input =
@@ -13807,19 +14128,19 @@ mod tests {
 
         assert_eq!(fixture.prob_ncdhw.shape, vec![1, 1, 8, 8, 8]);
         assert_eq!(fixture.dist_ncdhw.shape, vec![1, 96, 8, 8, 8]);
-        for i in 0..prob.len() {
+        for (i, &observed) in prob.iter().enumerate() {
             assert!(
-                (prob[i] - fixture.prob_ncdhw.values[i]).abs() < 1e-4,
+                (observed - fixture.prob_ncdhw.values[i]).abs() < 1e-4,
                 "prob mismatch at {i}: rust={} python={}",
-                prob[i],
+                observed,
                 fixture.prob_ncdhw.values[i]
             );
         }
-        for i in 0..dist.len() {
+        for (i, &observed) in dist.iter().enumerate() {
             assert!(
-                (dist[i] - fixture.dist_ncdhw.values[i]).abs() < 1e-3,
+                (observed - fixture.dist_ncdhw.values[i]).abs() < 1e-3,
                 "dist mismatch at {i}: rust={} python={}",
-                dist[i],
+                observed,
                 fixture.dist_ncdhw.values[i]
             );
         }
@@ -13828,7 +14149,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_3d_model_loads_keras_weights_and_runs_forward() {
-
         let weights_path = "stardist/models/examples/3D_demo/weights_best.h5";
         if !std::path::Path::new(weights_path).exists() {
             return;
@@ -13838,6 +14158,7 @@ mod tests {
             crate::Config3D::from_json_file("assets/models/examples/3D_demo/config.json").unwrap();
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let model = burn::StarDist3D::init(config, &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input = ::burn::tensor::Tensor::<5>::zeros([1, 1, 8, 16, 16], &device);
@@ -13849,7 +14170,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_3d_model_matches_python_fixture_when_available() {
-
         let fixture_path = "tests/fixtures/3d_demo_inference.npz";
         let weights_path = "stardist/models/examples/3D_demo/weights_best.h5";
         if !std::path::Path::new(fixture_path).exists() {
@@ -13865,6 +14185,7 @@ mod tests {
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_3d_inference_fixture(fixture_path).unwrap();
         let model = burn::StarDist3D::init(config, &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input = ::burn::tensor::Tensor::<5>::from_data(
@@ -13879,19 +14200,19 @@ mod tests {
 
         assert_eq!(fixture.prob_ncdhw.shape, vec![1, 1, 8, 8, 8]);
         assert_eq!(fixture.dist_ncdhw.shape, vec![1, 96, 8, 8, 8]);
-        for i in 0..prob.len() {
+        for (i, &observed) in prob.iter().enumerate() {
             assert!(
-                (prob[i] - fixture.prob_ncdhw.values[i]).abs() < 1e-4,
+                (observed - fixture.prob_ncdhw.values[i]).abs() < 1e-4,
                 "prob mismatch at {i}: rust={} python={}",
-                prob[i],
+                observed,
                 fixture.prob_ncdhw.values[i]
             );
         }
-        for i in 0..dist.len() {
+        for (i, &observed) in dist.iter().enumerate() {
             assert!(
-                (dist[i] - fixture.dist_ncdhw.values[i]).abs() < 1e-3,
+                (observed - fixture.dist_ncdhw.values[i]).abs() < 1e-3,
                 "dist mismatch at {i}: rust={} python={}",
-                dist[i],
+                observed,
                 fixture.dist_ncdhw.values[i]
             );
         }
@@ -13900,7 +14221,6 @@ mod tests {
     #[cfg(all(feature = "burn", feature = "hdf5"))]
     #[test]
     fn burn_3d_model_matches_python_instances_fixture_when_available() {
-
         let fixture_path = "tests/fixtures/3d_demo_instances.npz";
         let weights_path = "stardist/models/examples/3D_demo/weights_best.h5";
         if !std::path::Path::new(fixture_path).exists() {
@@ -13916,6 +14236,7 @@ mod tests {
         let weights = crate::weights::load_keras_hdf5_weights(weights_path).unwrap();
         let fixture = crate::fixtures::load_stardist_3d_instances_fixture(fixture_path).unwrap();
         let model = burn::StarDist3D::init(config.clone(), &device)
+            .unwrap()
             .load_keras_weights(&weights, &device)
             .unwrap();
         let input = ::burn::tensor::Tensor::<5>::from_data(
@@ -13980,11 +14301,11 @@ mod tests {
         );
         assert_eq!(fixture.points.shape, vec![instances.points.len(), 3]);
         for (i, point) in instances.points.iter().enumerate() {
-            for axis in 0..3 {
+            for (axis, &value) in point.iter().enumerate() {
                 assert!(
-                    (point[axis] - fixture.points.values[i * 3 + axis]).abs() < 1e-4,
+                    (value - fixture.points.values[i * 3 + axis]).abs() < 1e-4,
                     "point axis {axis} mismatch at {i}: rust={} python={}",
-                    point[axis],
+                    value,
                     fixture.points.values[i * 3 + axis]
                 );
             }

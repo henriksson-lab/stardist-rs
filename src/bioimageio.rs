@@ -52,9 +52,9 @@ pub const BIOIMAGEIO_MISSING_DEPENDENCIES: &str = "Required libraries are missin
 
 #[derive(Debug, Error)]
 pub enum BioimageioError {
-    #[error("failed to write bioimageio file")]
+    #[error("BioImageIO file error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("failed to read bioimageio zip archive")]
+    #[error("BioImageIO archive error: {0}")]
     Zip(#[from] zip::result::ZipError),
     #[error("tensorflow version must include a major version")]
     InvalidTensorflowVersion,
@@ -254,8 +254,11 @@ pub fn _create_stardist_dependencies(
         .parse::<u64>()
         .map_err(|_| BioimageioError::InvalidTensorflowVersion)?;
 
+    let next_major = tf_major
+        .checked_add(1)
+        .ok_or(BioimageioError::InvalidTensorflowVersion)?;
     let path = outdir.join("environment.yaml");
-    let mut file = File::create(&path)?;
+    let mut file = File::create_new(&path)?;
     writeln!(file, "name: stardist")?;
     writeln!(file, "channels:")?;
     writeln!(file, "- defaults")?;
@@ -275,9 +278,7 @@ pub fn _create_stardist_dependencies(
     writeln!(
         file,
         "  - tensorflow>={}.{},<{}",
-        tf_major,
-        tf_minor,
-        tf_major + 1
+        tf_major, tf_minor, next_major
     )?;
     Ok(format!("conda:{}", path.display()))
 }
@@ -286,7 +287,7 @@ pub fn _create_stardist_doc(outdir: impl AsRef<Path>) -> Result<PathBuf, Bioimag
     let outdir = outdir.as_ref();
     fs::create_dir_all(outdir)?;
     let doc_path = outdir.join("README.md");
-    let mut file = File::create(&doc_path)?;
+    let mut file = File::create_new(&doc_path)?;
     file.write_all(
         b"# StarDist Model\nThis is a model for object detection with star-convex shapes.\nPlease see the [StarDist repository](https://github.com/stardist/stardist) for details.",
     )?;
@@ -367,6 +368,10 @@ pub fn _predict_tf(
     Err(BioimageioError::TensorflowRuntimeUnavailable)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "retain the public Python-compatible argument list"
+)]
 pub fn _get_weights_and_model_metadata(
     outdir: impl AsRef<Path>,
     model: &BioimageioModelConfig,
@@ -396,22 +401,25 @@ pub fn _get_weights_and_model_metadata(
         }
     }
 
+    if crate::element_count(test_input_shape) != Some(test_input.len()) {
+        return Err(BioimageioError::IncompatibleModel);
+    }
     let ndim_tensor = model.axes_out.len() + 1;
     let net_axes_in = model.axes_net.to_ascii_lowercase();
     let net_axes_out = model.axes_out.to_ascii_lowercase();
     let input_axes = format!("b{net_axes_in}");
     let output_axes = format!("b{net_axes_out}");
     let mut input_min_shape = model.axes_net_div_by.clone();
-    if let Some(c_axis) = model.axes_net.find('C') {
-        if c_axis < input_min_shape.len() {
-            input_min_shape[c_axis] = model.n_channel_in;
-        }
+    if let Some(c_axis) = model.axes_net.find('C')
+        && c_axis < input_min_shape.len()
+    {
+        input_min_shape[c_axis] = model.n_channel_in;
     }
     let mut input_step = model.axes_net_div_by.clone();
-    if let Some(c_axis) = model.axes_net.find('C') {
-        if c_axis < input_step.len() {
-            input_step[c_axis] = 0;
-        }
+    if let Some(c_axis) = model.axes_net.find('C')
+        && c_axis < input_step.len()
+    {
+        input_step[c_axis] = 0;
     }
     input_min_shape.insert(0, 1);
     input_step.insert(0, 0);
@@ -420,24 +428,35 @@ pub fn _get_weights_and_model_metadata(
     if let Some(c_axis) = output_axes.find('c') {
         output_scale[c_axis] = 0.0;
     }
-    let output_n_channels = 1 + model.n_rays;
+    let output_n_channels = model
+        .n_rays
+        .checked_add(1)
+        .ok_or(BioimageioError::IncompatibleModel)?;
     let mut output_offset = vec![0.0f32; ndim_tensor];
     if let Some(c_axis) = output_axes.find('c') {
         output_offset[c_axis] = output_n_channels as f32 / 2.0;
     }
     let mut halo = vec![0usize; ndim_tensor];
-    for i in 1..ndim_tensor.min(model.axes_net_div_by.len() + 1) {
-        halo[i] = ((model.axes_net_div_by[i - 1] + 7) / 8) * 8;
+    for (value, step) in halo.iter_mut().skip(1).zip(&model.axes_net_div_by) {
+        *value = step
+            .checked_next_multiple_of(8)
+            .ok_or(BioimageioError::IncompatibleModel)?;
     }
     for (value, ha) in input_min_shape.iter_mut().zip(halo.iter()) {
-        *value += 2 * *ha;
+        *value = ha
+            .checked_mul(2)
+            .and_then(|twice| value.checked_add(twice))
+            .ok_or(BioimageioError::IncompatibleModel)?;
     }
-    for i in 1..input_min_shape.len().min(model.axes_net_div_by.len() + 1) {
-        let div_by = model.axes_net_div_by[i - 1].max(1);
-        let rem = input_min_shape[i] % div_by;
-        if rem != 0 {
-            input_min_shape[i] += div_by - rem;
-        }
+    for (value, &step) in input_min_shape
+        .iter_mut()
+        .skip(1)
+        .zip(&model.axes_net_div_by)
+    {
+        let div_by = step.max(1);
+        *value = value
+            .checked_next_multiple_of(div_by)
+            .ok_or(BioimageioError::IncompatibleModel)?;
     }
 
     let axes_img = test_input_axes.unwrap_or(&model.axes_net);
@@ -447,7 +466,7 @@ pub fn _get_weights_and_model_metadata(
         .collect::<String>()
         .to_ascii_lowercase();
     let in_path = outdir.join("test_input.json");
-    let mut input_file = File::create(&in_path)?;
+    let mut input_file = File::create_new(&in_path)?;
     serde_json::to_writer_pretty(
         &mut input_file,
         &serde_json::json!({
@@ -460,7 +479,7 @@ pub fn _get_weights_and_model_metadata(
 
     let assets_uri = outdir.join("TF_SavedModel.zip");
     let out_path = outdir.join("test_output.json");
-    let mut output_file = File::create(&out_path)?;
+    let mut output_file = File::create_new(&out_path)?;
     serde_json::to_writer_pretty(
         &mut output_file,
         &serde_json::json!({
@@ -471,7 +490,7 @@ pub fn _get_weights_and_model_metadata(
     .map_err(std::io::Error::other)?;
 
     let weights_file = outdir.join("stardist_weights.h5");
-    File::create(&weights_file)?;
+    File::create_new(&weights_file)?;
     let mut attachments = vec![weights_file.clone()];
     let mut stardist_config = serde_json::json!({
         "stardist": {
@@ -489,7 +508,7 @@ pub fn _get_weights_and_model_metadata(
         let macro_text = DEEPIMAGEJ_MACRO
             .replace("{probThresh}", &model.thresholds.prob.to_string())
             .replace("{nmsThresh}", &model.thresholds.nms.to_string());
-        fs::write(&macro_file, macro_text)?;
+        File::create_new(&macro_file)?.write_all(macro_text.as_bytes())?;
         attachments.push(macro_file.clone());
         stardist_config["stardist"]["postprocessing_macro"] =
             serde_json::Value::String("stardist_postprocessing.ijm".to_string());
@@ -524,6 +543,10 @@ pub fn _get_weights_and_model_metadata(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "retain the public Python-compatible argument list"
+)]
 pub fn export_bioimageio(
     model: &BioimageioModelConfig,
     outpath: impl AsRef<Path>,
@@ -540,6 +563,9 @@ pub fn export_bioimageio(
         return Err(BioimageioError::InvalidPercentiles);
     }
     let name = name.unwrap_or("stardist").to_string();
+    if Path::new(&name).file_name() != Some(std::ffi::OsStr::new(&name)) {
+        return Err(BioimageioError::InvalidOutpath);
+    }
     let outpath = outpath.as_ref();
     let (outdir, zip_path) = if outpath.extension().is_none() {
         (outpath.to_path_buf(), outpath.join(format!("{name}.zip")))
@@ -604,44 +630,110 @@ pub fn import_bioimageio(
 ) -> Result<ImportedBioimageio, BioimageioError> {
     let source = source.as_ref();
     let outpath = outpath.as_ref();
-    if outpath.exists() {
+    if outpath.try_exists()? {
         return Err(BioimageioError::OutputPathExists);
     }
-    fs::create_dir_all(outpath)?;
-    let bioimageio_dir = outpath.join("bioimageio");
-    fs::create_dir_all(&bioimageio_dir)?;
-
-    if source.is_dir() {
-        copy_dir_recursive(source, &bioimageio_dir)?;
-    } else {
-        let file = File::open(source)?;
-        let mut archive = zip::ZipArchive::new(file)?;
-        archive.extract(&bioimageio_dir)?;
+    let source = source.canonicalize()?;
+    if !source.is_dir() && !source.is_file() {
+        return Err(BioimageioError::IncompatibleModel);
     }
+    let parent = outpath
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    if source.is_dir() && parent.canonicalize()?.starts_with(&source) {
+        return Err(BioimageioError::InvalidOutpath);
+    }
+    // Reserve this name exclusively. A failed import must permit a retry.
+    fs::create_dir(outpath)?;
+    let result = import_into_new_directory(&source, outpath);
+    if result.is_err() {
+        fs::remove_dir_all(outpath)?;
+    }
+    result
+}
 
-    let config_source = find_file_named(&bioimageio_dir, "config.json")
+fn import_into_new_directory(
+    source: &Path,
+    outpath: &Path,
+) -> Result<ImportedBioimageio, BioimageioError> {
+    let bioimageio_dir = outpath.join("bioimageio");
+    fs::create_dir(&bioimageio_dir)?;
+    if source.is_dir() {
+        let mut pending = vec![(source.to_path_buf(), bioimageio_dir.clone())];
+        while let Some((from, to)) = pending.pop() {
+            for entry in fs::read_dir(from)? {
+                let entry = entry?;
+                let dest = to.join(entry.file_name());
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    fs::create_dir(&dest)?;
+                    pending.push((entry.path(), dest));
+                } else if kind.is_file() {
+                    fs::copy(entry.path(), dest)?;
+                } else {
+                    return Err(BioimageioError::IncompatibleModel);
+                }
+            }
+        }
+    } else {
+        let mut archive = zip::ZipArchive::new(File::open(source)?)?;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            let relative = entry
+                .enclosed_name()
+                .ok_or(BioimageioError::IncompatibleModel)?;
+            if entry.is_symlink()
+                || relative
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(BioimageioError::IncompatibleModel);
+            }
+            let dest = bioimageio_dir.join(relative);
+            if entry.is_dir() {
+                fs::create_dir_all(dest)?;
+            } else {
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut file = File::create_new(dest)?;
+                std::io::copy(&mut entry, &mut file)?;
+            }
+        }
+    }
+    let files = model_files(&bioimageio_dir)?;
+    let config_source = files
+        .get("config.json")
         .ok_or(BioimageioError::IncompatibleModel)?;
-    let thresholds_source = find_file_named(&bioimageio_dir, "thresholds.json")
+    let thresholds_source = files
+        .get("thresholds.json")
         .ok_or(BioimageioError::IncompatibleModel)?;
-    let weights_source = find_file_named(&bioimageio_dir, "stardist_weights.h5")
-        .or_else(|| find_file_named(&bioimageio_dir, "weights_bioimageio.h5"))
+    let weights_source = files
+        .get("stardist_weights.h5")
+        .or_else(|| files.get("weights_bioimageio.h5"))
         .ok_or_else(|| BioimageioError::MissingWeights("stardist_weights.h5".to_string()))?;
 
     let config_path = outpath.join("config.json");
     let thresholds_path = outpath.join("thresholds.json");
     let weights_path = outpath.join("weights_bioimageio.h5");
-    fs::copy(&config_source, &config_path)?;
-    fs::copy(&thresholds_source, &thresholds_path)?;
-    fs::copy(&weights_source, &weights_path)?;
+    fs::copy(config_source, &config_path)?;
+    fs::copy(thresholds_source, &thresholds_path)?;
+    fs::copy(weights_source, &weights_path)?;
 
     let mut config_text = String::new();
     File::open(&config_path)?.read_to_string(&mut config_text)?;
     let config: serde_json::Value =
         serde_json::from_str(&config_text).map_err(std::io::Error::other)?;
-    let n_dim = config
-        .get("n_dim")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(2) as usize;
+    let n_dim = match config.get("n_dim") {
+        None if config.is_object() => 2,
+        Some(n) => match n.as_u64() {
+            Some(dim @ (2 | 3)) => dim as usize,
+            _ => return Err(BioimageioError::IncompatibleModel),
+        },
+        _ => return Err(BioimageioError::IncompatibleModel),
+    };
 
     Ok(ImportedBioimageio {
         n_dim,
@@ -653,35 +745,35 @@ pub fn import_bioimageio(
     })
 }
 
-fn copy_dir_recursive(source: &Path, destination: &Path) -> Result<(), BioimageioError> {
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let source_path = entry.path();
-        let destination_path = destination.join(entry.file_name());
-        if source_path.is_dir() {
-            copy_dir_recursive(&source_path, &destination_path)?;
-        } else {
-            fs::copy(&source_path, &destination_path)?;
-        }
-    }
-    Ok(())
-}
-
-fn find_file_named(root: &Path, name: &str) -> Option<PathBuf> {
-    let entries = fs::read_dir(root).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.file_name().and_then(|s| s.to_str()) == Some(name) {
-            return Some(path);
-        }
-        if path.is_dir() {
-            if let Some(found) = find_file_named(&path, name) {
-                return Some(found);
+// A duplicate attachment name would make resolution depend on directory order.
+fn model_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, BioimageioError> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut files = BTreeMap::new();
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+                continue;
+            }
+            if !kind.is_file() {
+                return Err(BioimageioError::IncompatibleModel);
+            }
+            let name = entry.file_name();
+            if let Some(
+                key @ ("config.json"
+                | "thresholds.json"
+                | "stardist_weights.h5"
+                | "weights_bioimageio.h5"),
+            ) = name.to_str()
+                && files.insert(key.to_owned(), entry.path()).is_some()
+            {
+                return Err(BioimageioError::IncompatibleModel);
             }
         }
     }
-    None
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -882,7 +974,7 @@ mod tests {
         assert_eq!(export.name, "demo");
         assert_eq!(export.zip_path, dir.join("demo.zip"));
         assert!(!export.add_deepimagej_config);
-        assert_eq!(export.metadata.tags.iter().any(|tag| tag == "3d"), true);
+        assert!(export.metadata.tags.iter().any(|tag| tag == "3d"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -904,12 +996,51 @@ mod tests {
         )
         .unwrap();
 
+        assert!(import_bioimageio(&source, source.join("child")).is_err());
+        assert!(!source.join("child").exists());
+        let duplicate = source.join("attachments/config.json");
+        fs::write(&duplicate, b"{}").unwrap();
+        assert!(import_bioimageio(&source, &out).is_err());
+        assert!(!out.exists());
+        fs::remove_file(duplicate).unwrap();
         let imported = import_bioimageio(&source, &out).unwrap();
+        assert!(matches!(
+            import_bioimageio(&source, &out),
+            Err(BioimageioError::OutputPathExists)
+        ));
         assert_eq!(imported.n_dim, 3);
         assert!(imported.config_path.exists());
         assert!(imported.thresholds_path.exists());
         assert!(imported.weights_path.exists());
         assert!(imported.bioimageio_dir.join("attachments").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zip_import_retries_after_incomplete_archive() {
+        let root = std::env::temp_dir().join(format!("stardist_archive_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("bundle.zip");
+        let out = root.join("imported");
+        fs::write(&source, b"").unwrap();
+        assert!(import_bioimageio(&source, &out).is_err());
+        assert!(!out.exists());
+        let mut zip = zip::ZipWriter::new(File::create(&source).unwrap());
+        for (name, data) in [
+            ("config.json", "{}"),
+            ("thresholds.json", "{}"),
+            ("weights_bioimageio.h5", "weights"),
+        ] {
+            zip.start_file(
+                format!("bundle/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let imported = import_bioimageio(&source, &out).unwrap();
+        assert_eq!(fs::read(imported.weights_path).unwrap(), b"weights");
+        fs::remove_dir_all(root).unwrap();
     }
 }

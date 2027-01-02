@@ -14,7 +14,9 @@ fn radial_polygon(cx: f32, cy: f32, base_radius: f32, phase: f32, n_rays: usize)
     points
 }
 
-fn polygon_pairs(count: usize, n_rays: usize) -> Vec<(Vec<[f32; 2]>, Vec<[f32; 2]>)> {
+type PolygonPair = (Vec<[f32; 2]>, Vec<[f32; 2]>);
+
+fn polygon_pairs(count: usize, n_rays: usize) -> Vec<PolygonPair> {
     let mut pairs = Vec::with_capacity(count);
     for i in 0..count {
         let x = ((i * 37) % 256) as f32 + 64.0;
@@ -30,12 +32,7 @@ fn polygon_pairs(count: usize, n_rays: usize) -> Vec<(Vec<[f32; 2]>, Vec<[f32; 2
     pairs
 }
 
-fn time_backend<F>(
-    name: &str,
-    pairs: &[(Vec<[f32; 2]>, Vec<[f32; 2]>)],
-    repeats: usize,
-    f: F,
-) -> (f64, f32)
+fn time_backend<F>(name: &str, pairs: &[PolygonPair], repeats: usize, f: F) -> (f64, f32)
 where
     F: Fn(&[[f32; 2]], &[[f32; 2]]) -> f32,
 {

@@ -77,16 +77,14 @@ pub fn label_are_sequential(y: &[u32]) -> bool {
     for label in y {
         max_label = max_label.max(*label);
     }
+    if max_label as usize > y.len() {
+        return false;
+    }
     let mut present = vec![false; max_label as usize + 1];
     for label in y {
         present[*label as usize] = true;
     }
-    for label in 1..=max_label as usize {
-        if !present[label] {
-            return false;
-        }
-    }
-    true
+    present[1..].iter().all(|&value| value)
 }
 
 pub fn is_array_of_integers() -> bool {
@@ -115,10 +113,13 @@ pub fn label_overlap(
             return Err(MatchingError::ShapeMismatch);
         }
     }
-    Ok(_label_overlap(x, y))
+    _label_overlap(x, y)
 }
 
-pub fn _label_overlap(x: &[u32], y: &[u32]) -> (Vec<u32>, [usize; 2]) {
+pub fn _label_overlap(x: &[u32], y: &[u32]) -> Result<(Vec<u32>, [usize; 2]), MatchingError> {
+    if x.len() != y.len() {
+        return Err(MatchingError::ShapeMismatch);
+    }
     let mut max_x = 0u32;
     let mut max_y = 0u32;
     for value in x {
@@ -127,13 +128,27 @@ pub fn _label_overlap(x: &[u32], y: &[u32]) -> (Vec<u32>, [usize; 2]) {
     for value in y {
         max_y = max_y.max(*value);
     }
-    let rows = max_x as usize + 1;
-    let cols = max_y as usize + 1;
-    let mut overlap = vec![0u32; rows * cols];
-    for i in 0..x.len().min(y.len()) {
-        overlap[x[i] as usize * cols + y[i] as usize] += 1;
+    let rows = (max_x as usize)
+        .checked_add(1)
+        .ok_or(MatchingError::OverlapShapeMismatch)?;
+    let cols = (max_y as usize)
+        .checked_add(1)
+        .ok_or(MatchingError::OverlapShapeMismatch)?;
+    let len = rows
+        .checked_mul(cols)
+        .ok_or(MatchingError::OverlapShapeMismatch)?;
+    let mut overlap = Vec::new();
+    overlap
+        .try_reserve_exact(len)
+        .map_err(|_| MatchingError::OverlapShapeMismatch)?;
+    overlap.resize(len, 0u32);
+    for i in 0..x.len() {
+        let value = &mut overlap[x[i] as usize * cols + y[i] as usize];
+        *value = value
+            .checked_add(1)
+            .ok_or(MatchingError::OverlapShapeMismatch)?;
     }
-    (overlap, [rows, cols])
+    Ok((overlap, [rows, cols]))
 }
 
 pub fn _safe_divide(x: f32, y: f32, eps: f32) -> f32 {
@@ -144,23 +159,19 @@ pub fn intersection_over_union(
     overlap: &[u32],
     shape: [usize; 2],
 ) -> Result<Vec<f32>, MatchingError> {
-    if overlap.len() != shape[0] * shape[1] {
+    if Some(overlap.len()) != crate::element_count(&[shape[0], shape[1]]) {
         return Err(MatchingError::OverlapShapeMismatch);
     }
-    let mut total = 0u32;
-    for value in overlap {
-        total += *value;
-    }
-    if total == 0 {
+    if overlap.iter().all(|&value| value == 0) {
         return Ok(overlap.iter().map(|value| *value as f32).collect());
     }
-    let mut n_pixels_pred = vec![0u32; shape[1]];
-    let mut n_pixels_true = vec![0u32; shape[0]];
+    let mut n_pixels_pred = vec![0u64; shape[1]];
+    let mut n_pixels_true = vec![0u64; shape[0]];
     for r in 0..shape[0] {
         for c in 0..shape[1] {
             let value = overlap[r * shape[1] + c];
-            n_pixels_true[r] += value;
-            n_pixels_pred[c] += value;
+            n_pixels_true[r] += u64::from(value);
+            n_pixels_pred[c] += u64::from(value);
         }
     }
     let mut result = vec![0.0f32; overlap.len()];
@@ -178,20 +189,16 @@ pub fn intersection_over_true(
     overlap: &[u32],
     shape: [usize; 2],
 ) -> Result<Vec<f32>, MatchingError> {
-    if overlap.len() != shape[0] * shape[1] {
+    if Some(overlap.len()) != crate::element_count(&[shape[0], shape[1]]) {
         return Err(MatchingError::OverlapShapeMismatch);
     }
-    let mut total = 0u32;
-    for value in overlap {
-        total += *value;
-    }
-    if total == 0 {
+    if overlap.iter().all(|&value| value == 0) {
         return Ok(overlap.iter().map(|value| *value as f32).collect());
     }
-    let mut n_pixels_true = vec![0u32; shape[0]];
+    let mut n_pixels_true = vec![0u64; shape[0]];
     for r in 0..shape[0] {
         for c in 0..shape[1] {
-            n_pixels_true[r] += overlap[r * shape[1] + c];
+            n_pixels_true[r] += u64::from(overlap[r * shape[1] + c]);
         }
     }
     let mut result = vec![0.0f32; overlap.len()];
@@ -211,20 +218,16 @@ pub fn intersection_over_pred(
     overlap: &[u32],
     shape: [usize; 2],
 ) -> Result<Vec<f32>, MatchingError> {
-    if overlap.len() != shape[0] * shape[1] {
+    if Some(overlap.len()) != crate::element_count(&[shape[0], shape[1]]) {
         return Err(MatchingError::OverlapShapeMismatch);
     }
-    let mut total = 0u32;
-    for value in overlap {
-        total += *value;
-    }
-    if total == 0 {
+    if overlap.iter().all(|&value| value == 0) {
         return Ok(overlap.iter().map(|value| *value as f32).collect());
     }
-    let mut n_pixels_pred = vec![0u32; shape[1]];
+    let mut n_pixels_pred = vec![0u64; shape[1]];
     for r in 0..shape[0] {
         for c in 0..shape[1] {
-            n_pixels_pred[c] += overlap[r * shape[1] + c];
+            n_pixels_pred[c] += u64::from(overlap[r * shape[1] + c]);
         }
     }
     let mut result = vec![0.0f32; overlap.len()];
@@ -242,7 +245,7 @@ pub fn intersection_over_pred(
 
 pub fn precision(tp: u32, fp: u32, _fn_: u32) -> f32 {
     if tp > 0 {
-        tp as f32 / (tp + fp) as f32
+        tp as f32 / (u64::from(tp) + u64::from(fp)) as f32
     } else {
         0.0
     }
@@ -250,7 +253,7 @@ pub fn precision(tp: u32, fp: u32, _fn_: u32) -> f32 {
 
 pub fn recall(tp: u32, _fp: u32, fn_: u32) -> f32 {
     if tp > 0 {
-        tp as f32 / (tp + fn_) as f32
+        tp as f32 / (u64::from(tp) + u64::from(fn_)) as f32
     } else {
         0.0
     }
@@ -258,7 +261,7 @@ pub fn recall(tp: u32, _fp: u32, fn_: u32) -> f32 {
 
 pub fn accuracy(tp: u32, fp: u32, fn_: u32) -> f32 {
     if tp > 0 {
-        tp as f32 / (tp + fp + fn_) as f32
+        tp as f32 / (u64::from(tp) + u64::from(fp) + u64::from(fn_)) as f32
     } else {
         0.0
     }
@@ -266,10 +269,102 @@ pub fn accuracy(tp: u32, fp: u32, fn_: u32) -> f32 {
 
 pub fn f1(tp: u32, fp: u32, fn_: u32) -> f32 {
     if tp > 0 {
-        (2 * tp) as f32 / (2 * tp + fp + fn_) as f32
+        (2 * u64::from(tp)) as f32 / (2 * u64::from(tp) + u64::from(fp) + u64::from(fn_)) as f32
     } else {
         0.0
     }
+}
+
+// Rectangular Hungarian assignment. The smaller side supplies the rows.
+// Potentials and the alternating path take linear workspace, including when
+// the number of labels exceeds the machine word size.
+fn assign(scores: &[f32], n_true: usize, n_pred: usize, threshold: f32) -> Vec<(usize, usize)> {
+    let rows = n_true.min(n_pred);
+    let cols = n_true.max(n_pred);
+    if rows == 0 {
+        return Vec::new();
+    }
+    let pair = |r: usize, c: usize| {
+        if n_true <= n_pred {
+            (r - 1, c - 1)
+        } else {
+            (c - 1, r - 1)
+        }
+    };
+    let mut u = vec![0.; rows + 1];
+    let mut v = vec![0.; cols + 1];
+    let mut owner = vec![0; cols + 1];
+    let mut via = vec![0; cols + 1];
+    for row in 1..=rows {
+        owner[0] = row;
+        let mut col = 0;
+        let mut best = vec![f64::INFINITY; cols + 1];
+        let mut visited = vec![false; cols + 1];
+        loop {
+            visited[col] = true;
+            let r = owner[col];
+            let mut delta = f64::INFINITY;
+            let mut next = 0;
+            for c in 1..=cols {
+                if visited[c] {
+                    continue;
+                }
+                let (t, p) = pair(r, c);
+                let score = scores[t * n_pred + p];
+                // Maximize matches above threshold, breaking ties by score.
+                let cost = -f64::from(u8::from(score >= threshold))
+                    - f64::from(score) / (2. * rows as f64);
+                let reduced = cost - u[r] - v[c];
+                if reduced < best[c] {
+                    best[c] = reduced;
+                    via[c] = col;
+                }
+                if best[c] < delta || (best[c] == delta && owner[next] != 0 && owner[c] == 0) {
+                    delta = best[c];
+                    next = c;
+                }
+            }
+            for c in 0..=cols {
+                if visited[c] {
+                    u[owner[c]] += delta;
+                    v[c] -= delta;
+                } else {
+                    best[c] -= delta;
+                }
+            }
+            col = next;
+            if owner[col] == 0 {
+                break;
+            }
+        }
+        while col != 0 {
+            let prev = via[col];
+            owner[col] = owner[prev];
+            col = prev;
+        }
+    }
+    let mut pairs = Vec::with_capacity(rows);
+    for (c, &r) in owner.iter().enumerate().skip(1) {
+        if r != 0 {
+            pairs.push(pair(r, c));
+        }
+    }
+    pairs.sort_unstable();
+    pairs
+}
+
+// Matching only needs the inverse map. Dense forward maps are unsuitable for
+// sparse labels because their allocation scales with the highest label ID.
+fn compact(labels: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let mut ids = labels.to_vec();
+    ids.push(0);
+    ids.sort_unstable();
+    ids.dedup();
+    let mapped = labels
+        .iter()
+        .map(|label| ids.partition_point(|x| x < label) as u32)
+        .collect();
+    (mapped, ids)
 }
 
 pub fn matching(
@@ -286,10 +381,9 @@ pub fn matching(
     }
     let thresh = thresh.unwrap_or(0.0);
 
-    let relabel_true = relabel_sequential(y_true, 1)?;
-    let relabel_pred = relabel_sequential(y_pred, 1)?;
-    let (overlap, overlap_shape) =
-        label_overlap(&relabel_true.relabeled, &relabel_pred.relabeled, false)?;
+    let (compact_true, inverse_true) = compact(y_true);
+    let (compact_pred, inverse_pred) = compact(y_pred);
+    let (overlap, overlap_shape) = label_overlap(&compact_true, &compact_pred, false)?;
     let scores_full = match criterion {
         MatchingCriterion::Iou => intersection_over_union(&overlap, overlap_shape)?,
         MatchingCriterion::Iot => intersection_over_true(&overlap, overlap_shape)?,
@@ -298,7 +392,6 @@ pub fn matching(
 
     let n_true = overlap_shape[0].saturating_sub(1);
     let n_pred = overlap_shape[1].saturating_sub(1);
-    let n_matched = n_true.min(n_pred);
     let mut scores = vec![0.0f32; n_true * n_pred];
     for r in 0..n_true {
         for c in 0..n_pred {
@@ -306,115 +399,7 @@ pub fn matching(
         }
     }
 
-    let mut assigned_pairs = Vec::<(usize, usize)>::new();
-    let not_trivial = n_matched > 0;
-    if not_trivial {
-        if n_true <= n_pred {
-            let states = 1usize << n_pred;
-            let mut dp = vec![f32::NEG_INFINITY; states];
-            let mut parent = vec![usize::MAX; states];
-            dp[0] = 0.0;
-            for r in 0..n_true {
-                let mut next = vec![f32::NEG_INFINITY; states];
-                let mut next_parent = vec![usize::MAX; states];
-                for mask in 0..states {
-                    if mask.count_ones() as usize != r || !dp[mask].is_finite() {
-                        continue;
-                    }
-                    for c in 0..n_pred {
-                        if mask & (1usize << c) != 0 {
-                            continue;
-                        }
-                        let score = scores[r * n_pred + c];
-                        let gain = if score >= thresh { 1.0 } else { 0.0 }
-                            + score / (2.0 * n_matched as f32);
-                        let next_mask = mask | (1usize << c);
-                        let candidate = dp[mask] + gain;
-                        if candidate > next[next_mask] {
-                            next[next_mask] = candidate;
-                            next_parent[next_mask] = c;
-                        }
-                    }
-                }
-                for mask in 0..states {
-                    if next[mask] > dp[mask] {
-                        dp[mask] = next[mask];
-                        parent[mask] = next_parent[mask];
-                    }
-                }
-            }
-            let mut best_mask = 0usize;
-            let mut best_score = f32::NEG_INFINITY;
-            for mask in 0..states {
-                if mask.count_ones() as usize == n_true && dp[mask] > best_score {
-                    best_score = dp[mask];
-                    best_mask = mask;
-                }
-            }
-            let mut mask = best_mask;
-            let mut reversed_pairs = Vec::<(usize, usize)>::with_capacity(n_true);
-            for r_rev in (0..n_true).rev() {
-                let c = parent[mask];
-                reversed_pairs.push((r_rev, c));
-                mask &= !(1usize << c);
-            }
-            reversed_pairs.reverse();
-            assigned_pairs = reversed_pairs;
-        } else {
-            let states = 1usize << n_true;
-            let mut dp = vec![f32::NEG_INFINITY; states];
-            let mut parent = vec![usize::MAX; states];
-            dp[0] = 0.0;
-            for c in 0..n_pred {
-                let mut next = vec![f32::NEG_INFINITY; states];
-                let mut next_parent = vec![usize::MAX; states];
-                for mask in 0..states {
-                    if mask.count_ones() as usize != c || !dp[mask].is_finite() {
-                        continue;
-                    }
-                    for r in 0..n_true {
-                        if mask & (1usize << r) != 0 {
-                            continue;
-                        }
-                        let score = scores[r * n_pred + c];
-                        let gain = if score >= thresh { 1.0 } else { 0.0 }
-                            + score / (2.0 * n_matched as f32);
-                        let next_mask = mask | (1usize << r);
-                        let candidate = dp[mask] + gain;
-                        if candidate > next[next_mask] {
-                            next[next_mask] = candidate;
-                            next_parent[next_mask] = r;
-                        }
-                    }
-                }
-                for mask in 0..states {
-                    if next[mask] > dp[mask] {
-                        dp[mask] = next[mask];
-                        parent[mask] = next_parent[mask];
-                    }
-                }
-            }
-            let mut best_mask = 0usize;
-            let mut best_score = f32::NEG_INFINITY;
-            for mask in 0..states {
-                if mask.count_ones() as usize == n_pred && dp[mask] > best_score {
-                    best_score = dp[mask];
-                    best_mask = mask;
-                }
-            }
-            let mut mask = best_mask;
-            let mut pairs_by_pred = Vec::<(usize, usize)>::with_capacity(n_pred);
-            for c_rev in (0..n_pred).rev() {
-                let r = parent[mask];
-                pairs_by_pred.push((r, c_rev));
-                mask &= !(1usize << r);
-            }
-            pairs_by_pred.reverse();
-            pairs_by_pred.sort_by_key(|(r, _)| *r);
-            assigned_pairs = pairs_by_pred;
-        }
-    }
-
+    let assigned_pairs = assign(&scores, n_true, n_pred, thresh);
     let mut match_ok = Vec::<bool>::with_capacity(assigned_pairs.len());
     let mut tp = 0u32;
     let mut sum_matched_score = 0.0f32;
@@ -442,10 +427,7 @@ pub fn matching(
         let mut pair_scores = Vec::<f32>::with_capacity(assigned_pairs.len());
         let mut tps = Vec::<usize>::new();
         for (i, (r, c)) in assigned_pairs.iter().enumerate() {
-            pairs.push((
-                relabel_true.inverse_map[r + 1],
-                relabel_pred.inverse_map[c + 1],
-            ));
+            pairs.push((inverse_true[r + 1], inverse_pred[c + 1]));
             pair_scores.push(scores[*r * n_pred + *c]);
             if match_ok[i] {
                 tps.push(i);
@@ -543,15 +525,25 @@ pub fn matching_dataset_lazy(
 
         for stats in &stats_all {
             let s = &stats[i];
-            fp += s.fp;
-            tp += s.tp;
-            fn_ += s.fn_;
+            fp = fp
+                .checked_add(s.fp)
+                .ok_or(MatchingError::OverlapShapeMismatch)?;
+            tp = tp
+                .checked_add(s.tp)
+                .ok_or(MatchingError::OverlapShapeMismatch)?;
+            fn_ = fn_
+                .checked_add(s.fn_)
+                .ok_or(MatchingError::OverlapShapeMismatch)?;
             precision_sum += s.precision;
             recall_sum += s.recall;
             accuracy_sum += s.accuracy;
             f1_sum += s.f1;
-            n_true += s.n_true;
-            n_pred += s.n_pred;
+            n_true = n_true
+                .checked_add(s.n_true)
+                .ok_or(MatchingError::OverlapShapeMismatch)?;
+            n_pred = n_pred
+                .checked_add(s.n_pred)
+                .ok_or(MatchingError::OverlapShapeMismatch)?;
             if by_image {
                 mean_true_score_sum += s.mean_true_score;
             } else {
@@ -630,16 +622,28 @@ pub fn relabel_sequential(
         .into_iter()
         .filter(|label| *label != 0)
         .collect::<Vec<_>>();
-    let new_max_label = offset - 1 + labels0.len() as u32;
+    let new_max_label = (offset - 1)
+        .checked_add(labels0.len() as u32)
+        .ok_or(MatchingError::InvalidOffset)?;
     let mut new_labels0 = Vec::with_capacity(labels0.len());
     for label in offset..=new_max_label {
         new_labels0.push(label);
     }
-    let mut forward_map = vec![0u32; max_label as usize + 1];
+    let empty_map = |last: u32| -> Result<Vec<u32>, MatchingError> {
+        let len = (last as usize)
+            .checked_add(1)
+            .ok_or(MatchingError::InvalidOffset)?;
+        let mut map = Vec::new();
+        map.try_reserve_exact(len)
+            .map_err(|_| MatchingError::InvalidOffset)?;
+        map.resize(len, 0);
+        Ok(map)
+    };
+    let mut forward_map = empty_map(max_label)?;
     for (old, new) in labels0.iter().zip(new_labels0.iter()) {
         forward_map[*old as usize] = *new;
     }
-    let mut inverse_map = vec![0u32; new_max_label as usize + 1];
+    let mut inverse_map = empty_map(new_max_label)?;
     for (i, old) in labels0.iter().enumerate() {
         inverse_map[offset as usize + i] = *old;
     }
@@ -674,9 +678,9 @@ pub fn group_matching_labels(
 
     let mut ys_grouped = Vec::<Vec<u32>>::with_capacity(ys.len());
     ys_grouped.push(ys[0].to_vec());
-    let mut next_id = 0u32;
+    let mut next_id = 1u64;
     for label in &ys_grouped[0] {
-        next_id = next_id.max(*label + 1);
+        next_id = next_id.max(u64::from(*label) + 1);
     }
 
     for i in 0..ys.len() - 1 {
@@ -709,7 +713,7 @@ pub fn group_matching_labels(
             let out_label = if let Some(mapped) = mapped {
                 mapped
             } else {
-                let assigned = next_id;
+                let assigned = u32::try_from(next_id).map_err(|_| MatchingError::InvalidOffset)?;
                 next_id += 1;
                 assigned
             };
@@ -787,10 +791,10 @@ mod tests {
             0, 1, 3, //
         ];
         let iou = intersection_over_union(&overlap, [3, 3]).unwrap();
-        assert!((iou[1 * 3 + 1] - 0.5).abs() < 1e-6);
+        assert!((iou[3 + 1] - 0.5).abs() < 1e-6);
         assert!((iou[2 * 3 + 2] - 0.6).abs() < 1e-6);
         let iot = intersection_over_true(&overlap, [3, 3]).unwrap();
-        assert!((iot[1 * 3 + 1] - 2.0 / 3.0).abs() < 1e-6);
+        assert!((iot[3 + 1] - 2.0 / 3.0).abs() < 1e-6);
         let iop = intersection_over_pred(&overlap, [3, 3]).unwrap();
         assert!((iop[2 * 3 + 2] - 3.0 / 4.0).abs() < 1e-6);
     }
@@ -825,8 +829,8 @@ mod tests {
     #[test]
     fn matching_returns_python_example_counts_for_shifted_object() {
         let mut y_true = vec![0u32; 25];
-        y_true[1 * 5 + 1] = 1;
-        y_true[1 * 5 + 2] = 1;
+        y_true[5 + 1] = 1;
+        y_true[5 + 2] = 1;
         y_true[2 * 5 + 1] = 1;
         y_true[2 * 5 + 2] = 1;
         let mut y_pred = vec![0u32; 25];
@@ -1074,5 +1078,30 @@ mod tests {
             relabel_sequential(&[0, 1], 0).unwrap_err(),
             MatchingError::InvalidOffset
         );
+    }
+
+    #[test]
+    fn matching_many_and_sparse_labels() {
+        let mut labels: Vec<u32> = (0..100).collect();
+        labels.push(u32::MAX);
+        let result = matching(&labels, &labels, Some(0.5), MatchingCriterion::Iou, true).unwrap();
+        assert_eq!(result.tp, 100);
+        assert_eq!(
+            result.matched_pairs.unwrap().last(),
+            Some(&(u32::MAX, u32::MAX))
+        );
+    }
+    #[test]
+    fn assignment_handles_rectangles_and_competing_preferences() {
+        assert_eq!(
+            assign(&[0.9, 0.8, 0., 0.8, 0., 0.], 2, 3, 0.5),
+            vec![(0, 1), (1, 0)]
+        );
+        assert_eq!(
+            assign(&[0.9, 0.8, 0.8, 0., 0., 0.], 3, 2, 0.5),
+            vec![(0, 1), (1, 0)]
+        );
+        assert_eq!(f1(u32::MAX, 0, 0), 1.);
+        assert_eq!(intersection_over_union(&[u32::MAX], [1, 1]).unwrap(), [1.]);
     }
 }

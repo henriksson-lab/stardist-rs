@@ -3,8 +3,6 @@ name: CI
 on:
   push:
     branches: [main, master]
-  pull_request:
-  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,6 +32,9 @@ jobs:
 
       - name: Check default features
         run: cargo check --all-targets
+
+      - name: Test checked input handling
+        run: cargo test --no-default-features --features cli --test hardening
 
       - name: Check minimal features
         run: cargo check --all-targets --no-default-features

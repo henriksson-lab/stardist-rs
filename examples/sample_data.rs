@@ -5,10 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let nuclei = test_image_nuclei_2d(true)?;
     let histology = test_image_he_2d()?;
 
-    let mask = nuclei
-        .mask
-        .as_ref()
-        .expect("return_mask=true should load the nuclei mask");
+    let mask = nuclei.mask.as_ref().ok_or("missing image mask")?;
     let foreground: Vec<bool> = mask.data.iter().map(|label| *label > 0).collect();
     let points = sample_points(5, &foreground, &mask.shape, None, Some(4), 7)?;
 

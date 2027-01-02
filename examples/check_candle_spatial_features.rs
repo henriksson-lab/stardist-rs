@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wrong
         .tensors
         .get_mut("conv2d_1/conv2d_1/kernel:0")
-        .unwrap()
+        .ok_or("missing kernel")?
         .shape[0] += 1;
     assert!(
         stardist_rs::model::candle::StarDist2D::try_init(config, &Device::Cpu)?
@@ -52,10 +52,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, actual) in [("prob", &prob), ("dist", &dist)] {
         let old: Vec<f32> = baseline[name]
             .as_array()
-            .unwrap()
+            .ok_or("missing baseline array")?
             .iter()
-            .map(|v| v.as_f64().unwrap() as f32)
-            .collect();
+            .map(|v| {
+                v.as_f64()
+                    .map(|value| value as f32)
+                    .ok_or("expected numeric baseline")
+            })
+            .collect::<Result<_, _>>()?;
         assert_eq!(&old, actual, "pre-API {name} exact parity");
     }
     let features = model.forward_spatial_features(&input)?;
@@ -109,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             [-78, 109]
         ]
     );
-    let last = &features.last().unwrap().values;
+    let last = &features.last().ok_or("missing spatial features")?.values;
     assert_eq!(
         candle_nn::ops::sigmoid(&model.prob.forward(last)?)?
             .flatten_all()?
@@ -144,7 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool_grads = pooled.backward()?;
     let actual_pool_grad = pool_grads
         .get(pool_input.as_tensor())
-        .unwrap()
+        .ok_or("missing gradient")?
         .flatten_all()?
         .to_vec1::<f32>()?;
     let pool_correct = actual_pool_grad == vec![0., 0., 0., 1.];
@@ -152,14 +156,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stage_graph = model.forward_spatial_features(input_var.as_tensor())?;
     let grads = stage_graph
         .last()
-        .unwrap()
+        .ok_or("missing spatial features")?
         .values
         .sqr()?
         .mean_all()?
         .backward()?;
     let input_grad = grads
         .get(input_var.as_tensor())
-        .unwrap()
+        .ok_or("missing gradient")?
         .flatten_all()?
         .to_vec1::<f32>()?;
     assert!(input_grad.iter().all(|x| x.is_finite()) && input_grad.iter().any(|x| *x != 0.));
@@ -181,5 +185,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 #[cfg(not(all(feature = "candle", feature = "hdf5")))]
 fn main() {
-    panic!("enable candle,hdf5");
+    eprintln!("enable --features candle,hdf5");
+    std::process::exit(2);
 }

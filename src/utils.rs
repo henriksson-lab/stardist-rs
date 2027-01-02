@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::matching::{MatchingCriterion, MatchingError, matching_dataset};
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum GridError {
     #[error("grid must contain exactly {expected} values")]
     WrongLength { expected: usize },
@@ -120,15 +120,15 @@ pub fn _edt_prob_edt(
     if n != 2 && n != 3 {
         return Err(UtilsError::WrongLabelDimension);
     }
-    if lbl_img.len() != shape.iter().product::<usize>() {
+    if Some(lbl_img.len()) != crate::element_count(shape) {
         return Err(UtilsError::ShapeMismatch);
     }
-    if let Some(anisotropy) = anisotropy {
-        if anisotropy.len() != n {
-            return Err(UtilsError::AnisotropyShapeMismatch);
-        }
+    if let Some(anisotropy) = anisotropy
+        && anisotropy.len() != n
+    {
+        return Err(UtilsError::AnisotropyShapeMismatch);
     }
-    if shape.iter().any(|dim| *dim == 0) {
+    if shape.contains(&0) {
         return Ok(vec![0.0; lbl_img.len()]);
     }
 
@@ -266,15 +266,15 @@ pub fn _edt_prob_scipy(
     if n != 2 && n != 3 {
         return Err(UtilsError::WrongLabelDimension);
     }
-    if lbl_img.len() != shape.iter().product::<usize>() {
+    if Some(lbl_img.len()) != crate::element_count(shape) {
         return Err(UtilsError::ShapeMismatch);
     }
-    if let Some(anisotropy) = anisotropy {
-        if anisotropy.len() != n {
-            return Err(UtilsError::AnisotropyShapeMismatch);
-        }
+    if let Some(anisotropy) = anisotropy
+        && anisotropy.len() != n
+    {
+        return Err(UtilsError::AnisotropyShapeMismatch);
     }
-    if shape.iter().any(|dim| *dim == 0) {
+    if shape.contains(&0) {
         return Ok(vec![0.0; lbl_img.len()]);
     }
 
@@ -516,14 +516,16 @@ pub fn _invert_dict(d: &[(i32, Option<i32>)]) -> BTreeMap<Option<i32>, Vec<i32>>
     res
 }
 
+pub type ClassLabels = BTreeMap<Option<i32>, Vec<i32>>;
+
 pub fn mask_to_categorical(
     y: &[i32],
     shape: &[usize],
     n_classes: usize,
     classes: ClassAssignment,
     return_cls_dict: bool,
-) -> Result<(Vec<f32>, Option<BTreeMap<Option<i32>, Vec<i32>>>), UtilsError> {
-    if y.len() != shape.iter().product::<usize>() {
+) -> Result<(Vec<f32>, Option<ClassLabels>), UtilsError> {
+    if Some(y.len()) != crate::element_count(shape) {
         return Err(UtilsError::ShapeMismatch);
     }
     for label in y {
@@ -562,14 +564,19 @@ pub fn mask_to_categorical(
     }
 
     let cls_dict = _invert_dict(&classes);
-    let channels = n_classes + 1;
-    let mut y_mask = vec![0.0f32; y.len() * channels];
+    let channels = n_classes.checked_add(1).ok_or(UtilsError::ShapeMismatch)?;
+    let mut y_mask = vec![
+        0.0f32;
+        y.len()
+            .checked_mul(channels)
+            .ok_or(UtilsError::ShapeMismatch)?
+    ];
 
     for (cls, labels) in &cls_dict {
         if cls.is_none() {
             for label in labels {
-                for idx in 0..y.len() {
-                    if y[idx] == *label {
+                for (idx, &value) in y.iter().enumerate() {
+                    if value == *label {
                         let offset = idx * channels;
                         for channel in 0..channels {
                             y_mask[offset + channel] = -1.0;
@@ -617,13 +624,13 @@ pub fn sample_points(
     if shape.len() != 2 {
         return Err(UtilsError::WrongMaskDimension);
     }
-    if mask.len() != shape.iter().product::<usize>() {
+    if Some(mask.len()) != crate::element_count(shape) {
         return Err(UtilsError::ShapeMismatch);
     }
-    if let Some(prob) = prob {
-        if prob.len() != mask.len() {
-            return Err(UtilsError::ProbShapeMismatch);
-        }
+    if let Some(prob) = prob
+        && prob.len() != mask.len()
+    {
+        return Err(UtilsError::ProbShapeMismatch);
     }
 
     let h = shape[0];
@@ -672,8 +679,8 @@ pub fn sample_points(
             r *= sum;
             let mut acc = 0.0f64;
             let mut chosen = points.len() - 1;
-            for i in 0..weights.len() {
-                acc += weights[i];
+            for (i, &weight) in weights.iter().enumerate() {
+                acc += weight;
                 if r < acc {
                     chosen = i;
                     break;
@@ -698,10 +705,10 @@ pub fn _fill_label_holes(lbl_img: &[i32], shape: &[usize]) -> Result<Vec<i32>, U
     if n != 2 && n != 3 {
         return Err(UtilsError::WrongLabelDimension);
     }
-    if lbl_img.len() != shape.iter().product::<usize>() {
+    if Some(lbl_img.len()) != crate::element_count(shape) {
         return Err(UtilsError::ShapeMismatch);
     }
-    if shape.iter().any(|dim| *dim == 0) {
+    if shape.contains(&0) {
         return Ok(vec![0i32; lbl_img.len()]);
     }
 
@@ -869,10 +876,10 @@ pub fn fill_label_holes(lbl_img: &[i32], shape: &[usize]) -> Result<Vec<i32>, Ut
     if n != 2 && n != 3 {
         return Err(UtilsError::WrongLabelDimension);
     }
-    if lbl_img.len() != shape.iter().product::<usize>() {
+    if Some(lbl_img.len()) != crate::element_count(shape) {
         return Err(UtilsError::ShapeMismatch);
     }
-    if shape.iter().any(|dim| *dim == 0) {
+    if shape.contains(&0) {
         return Ok(vec![0i32; lbl_img.len()]);
     }
 
@@ -882,6 +889,22 @@ pub fn fill_label_holes(lbl_img: &[i32], shape: &[usize]) -> Result<Vec<i32>, Ut
         .filter(|x| *x > 0)
         .max()
         .unwrap_or(0);
+    if max_label as usize > lbl_img.len() {
+        // Preserve ascending label order when filling overlapping holes.
+        let mut labels: Vec<_> = lbl_img.iter().copied().filter(|&label| label > 0).collect();
+        labels.push(0);
+        labels.sort_unstable();
+        labels.dedup();
+        let dense: Vec<_> = lbl_img
+            .iter()
+            .map(|label| labels.binary_search(label).unwrap_or(0) as i32)
+            .collect();
+        let mut filled = fill_label_holes(&dense, shape)?;
+        for label in &mut filled {
+            *label = labels[*label as usize];
+        }
+        return Ok(filled);
+    }
     let mut lbl_img_filled = vec![0i32; lbl_img.len()];
 
     if n == 2 {
@@ -1191,7 +1214,7 @@ pub fn calculate_extents(lbl: &[u16], shape: &[usize]) -> Result<Vec<f32>, Utils
     if n != 2 && n != 3 {
         return Err(UtilsError::WrongLabelDimension);
     }
-    if lbl.len() != shape.iter().product::<usize>() {
+    if Some(lbl.len()) != crate::element_count(shape) {
         return Err(UtilsError::ShapeMismatch);
     }
 
@@ -1268,6 +1291,10 @@ pub fn calculate_extents(lbl: &[u16], shape: &[usize]) -> Result<Vec<f32>, Utils
     Ok(result)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn optimize_threshold<F>(
     y_true: &[&[u32]],
     yhat_prob: &[&[f32]],
@@ -1399,7 +1426,14 @@ pub fn grid_divisible_patch_size(
     for i in 0..patch_size.len() {
         let sh = patch_size[i];
         let g = grid[i];
-        patch_size_divisible.push(sh.div_ceil(g) * g);
+        if g == 0 {
+            return Err(UtilsError::PatchGridMismatch);
+        }
+        patch_size_divisible.push(
+            sh.div_ceil(g)
+                .checked_mul(g)
+                .ok_or(UtilsError::PatchGridMismatch)?,
+        );
     }
     Ok(patch_size_divisible)
 }
@@ -1466,10 +1500,10 @@ pub fn polyroi_bytearray(
             return Err(UtilsError::RoiCoordinateOutOfRange);
         }
     }
-    if let Some(pos) = pos {
-        if pos == i32::MIN {
-            return Err(UtilsError::RoiCoordinateOutOfRange);
-        }
+    if let Some(pos) = pos
+        && pos == i32::MIN
+    {
+        return Err(UtilsError::RoiCoordinateOutOfRange);
     }
 
     let bytes_header = 64usize;
@@ -1664,7 +1698,7 @@ mod tests {
         ];
         let prob = _edt_prob_scipy(&labels, &[5, 5], None).unwrap();
         assert_eq!(prob[2 * 5 + 2], 1.0);
-        assert!((prob[1 * 5 + 1] - 0.5).abs() < 1e-6);
+        assert!((prob[5 + 1] - 0.5).abs() < 1e-6);
         assert_eq!(prob[0], 0.0);
     }
 
@@ -1672,7 +1706,7 @@ mod tests {
     fn edt_prob_handles_constant_positive_2d_image_like_padded_python_case() {
         let labels = [1; 9];
         let prob = edt_prob(&labels, &[3, 3], None).unwrap();
-        assert_eq!(prob[1 * 3 + 1], 1.0);
+        assert_eq!(prob[3 + 1], 1.0);
         assert!((prob[0] - 0.5).abs() < 1e-6);
     }
 
@@ -1680,7 +1714,7 @@ mod tests {
     fn edt_prob_scipy_normalizes_3d_object() {
         let labels = [1; 27];
         let prob = _edt_prob_scipy(&labels, &[3, 3, 3], None).unwrap();
-        assert_eq!(prob[(1 * 3 + 1) * 3 + 1], 1.0);
+        assert_eq!(prob[(3 + 1) * 3 + 1], 1.0);
         assert!((prob[0] - 0.5).abs() < 1e-6);
     }
 
@@ -1695,7 +1729,7 @@ mod tests {
         ];
         let isotropic = _edt_prob_edt(&labels, &[5, 5], None).unwrap();
         let anisotropic = _edt_prob_edt(&labels, &[5, 5], Some(&[2.0, 1.0])).unwrap();
-        assert!(anisotropic[1 * 5 + 2] > isotropic[1 * 5 + 2]);
+        assert!(anisotropic[5 + 2] > isotropic[5 + 2]);
         assert_eq!(
             _edt_prob_scipy(&labels, &[5, 5], Some(&[1.0])).unwrap_err(),
             UtilsError::AnisotropyShapeMismatch
@@ -1914,7 +1948,7 @@ mod tests {
     #[test]
     fn fill_label_holes_fills_enclosed_3d_hole() {
         let mut labels = vec![1i32; 3 * 3 * 3];
-        labels[(1 * 3 + 1) * 3 + 1] = 0;
+        labels[(3 + 1) * 3 + 1] = 0;
         let filled = fill_label_holes(&labels, &[3, 3, 3]).unwrap();
         assert_eq!(filled, vec![1; 3 * 3 * 3]);
     }

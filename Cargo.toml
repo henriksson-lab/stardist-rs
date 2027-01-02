@@ -1,6 +1,6 @@
 [package]
 name = "stardist-rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "BSD-3-Clause"
 description = "Rust translation of StarDist object detection with star-convex shapes"
@@ -10,6 +10,8 @@ include = [
     "/Cargo.toml",
     "/LICENSE.txt",
     "/README.md",
+    "/UPSTREAM_BUGS.md",
+    "/DEVIATIONS.md",
     "/src/**",
     "/examples/**",
     "/assets/models/examples/2D_demo/config.json",

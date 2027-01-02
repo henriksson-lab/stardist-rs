@@ -6,8 +6,12 @@ use ndarray::{Array2, Array3, Array4, Array5};
 use crate::Rays;
 use crate::utils::{_normalize_grid, GridError};
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum GeometryError {
+    #[error("ray direction is not finite or makes no progress")]
+    InvalidRay,
+    #[error("bounding box outside representable range")]
+    InvalidBounds,
     #[error("need n_rays >= 3")]
     TooFewRays,
     #[error("label image length does not match shape")]
@@ -53,6 +57,19 @@ pub enum CentroidMode {
     Relative,
 }
 
+fn check_array_shape(shape: &[usize]) -> Result<(), GeometryError> {
+    // ndarray requires the product of nonzero dimensions to fit in isize.
+    let len = shape
+        .iter()
+        .copied()
+        .filter(|&n| n != 0)
+        .try_fold(1usize, usize::checked_mul);
+    if len.is_none_or(|n| n > isize::MAX as usize / size_of::<f32>()) {
+        return Err(GeometryError::ShapeMismatch);
+    }
+    Ok(())
+}
+
 pub fn ray_angles(n_rays: usize) -> Vec<f32> {
     let mut angles = Vec::with_capacity(n_rays);
     for k in 0..n_rays {
@@ -70,14 +87,15 @@ pub fn star_dist(
     if n_rays < 3 {
         return Err(GeometryError::TooFewRays);
     }
-    if labels.len() != shape[0] * shape[1] {
+    if Some(labels.len()) != crate::element_count(&[shape[0], shape[1]]) {
         return Err(GeometryError::ShapeMismatch);
     }
     let grid = _normalize_grid::<2>(&grid)?;
     let height = shape[0];
     let width = shape[1];
-    let out_height = (height - 1) / grid[0] + 1;
-    let out_width = (width - 1) / grid[1] + 1;
+    let out_height = height.div_ceil(grid[0]);
+    let out_width = width.div_ceil(grid[1]);
+    check_array_shape(&[out_height, out_width, n_rays])?;
     let mut dst = Array3::<f32>::zeros((out_height, out_width, n_rays));
     for i in 0..out_height {
         for j in 0..out_width {
@@ -95,8 +113,12 @@ pub fn star_dist(
                     let mut y = 0.0f32;
                     let mut x = 0.0f32;
                     loop {
+                        let before = (x, y);
                         x += dx;
                         y += dy;
+                        if before == (x, y) {
+                            return Err(GeometryError::InvalidRay);
+                        }
                         let ii = ((i * grid[0]) as f32 + y).round() as isize;
                         let jj = ((j * grid[1]) as f32 + x).round() as isize;
                         if ii < 0
@@ -158,7 +180,7 @@ pub fn dist_to_coord(
     if n_rays < 3 {
         return Err(GeometryError::TooFewRays);
     }
-    if dist.len() != points.len() * n_rays {
+    if Some(dist.len()) != crate::element_count(&[points.len(), n_rays]) {
         return Err(GeometryError::DistShapeMismatch);
     }
     let mut coord = Array3::<f32>::zeros((points.len(), 2, n_rays));
@@ -182,7 +204,7 @@ pub fn _dist_to_coord_old(
     let height = shape[1];
     let width = shape[2];
     let n_rays = shape[3];
-    if rhos.len() != n_images * height * width * n_rays {
+    if Some(rhos.len()) != crate::element_count(&[n_images, height, width, n_rays]) {
         return Err(GeometryError::DistShapeMismatch);
     }
 
@@ -221,14 +243,15 @@ pub fn polygons_to_label_coord(
     shape: [usize; 2],
     labels: Option<&[u32]>,
 ) -> Result<Array2<u32>, GeometryError> {
-    if coord.len() != n_polys * 2 * n_rays {
+    if Some(coord.len()) != crate::element_count(&[n_polys, 2, n_rays]) {
         return Err(GeometryError::DistShapeMismatch);
     }
-    if let Some(labels) = labels {
-        if labels.len() != n_polys {
-            return Err(GeometryError::PointsShapeMismatch);
-        }
+    if let Some(labels) = labels
+        && labels.len() != n_polys
+    {
+        return Err(GeometryError::PointsShapeMismatch);
     }
+    check_array_shape(&shape)?;
     let mut out = Array2::<u32>::zeros((shape[0], shape[1]));
     for i in 0..n_polys {
         let mut min_y = f32::INFINITY;
@@ -284,10 +307,10 @@ pub fn _polygons_to_label_old(
     let width = coord_shape[1];
     let axis = coord_shape[2];
     let n_rays = coord_shape[3];
-    if axis != 2 || coord.len() != height * width * 2 * n_rays {
+    if axis != 2 || Some(coord.len()) != crate::element_count(&[height, width, 2, n_rays]) {
         return Err(GeometryError::DistShapeMismatch);
     }
-    if prob.len() != height * width {
+    if Some(prob.len()) != crate::element_count(&[height, width]) {
         return Err(GeometryError::ProbShapeMismatch);
     }
     if points
@@ -298,6 +321,7 @@ pub fn _polygons_to_label_old(
     }
 
     let out_shape = shape.unwrap_or([height, width]);
+    check_array_shape(&out_shape)?;
     let mut lbl = Array2::<u32>::zeros((out_shape[0], out_shape[1]));
     let mut ind: Vec<usize> = (0..points.len()).collect();
     ind.sort_by(|&a, &b| {
@@ -376,10 +400,10 @@ pub fn polygons_to_label(
     {
         return Err(GeometryError::DistShapeMismatch);
     }
-    if let Some(prob) = prob {
-        if prob.len() != points.len() {
-            return Err(GeometryError::ProbShapeMismatch);
-        }
+    if let Some(prob) = prob
+        && prob.len() != points.len()
+    {
+        return Err(GeometryError::ProbShapeMismatch);
     }
     let n_rays = if points.is_empty() {
         0
@@ -442,7 +466,7 @@ pub fn relabel_image_stardist(
     n_rays: usize,
     grid: [usize; 2],
 ) -> Result<Array2<u32>, GeometryError> {
-    if lbl.len() != shape[0] * shape[1] {
+    if Some(lbl.len()) != crate::element_count(&[shape[0], shape[1]]) {
         return Err(GeometryError::ShapeMismatch);
     }
     let dist_all = star_dist(lbl, shape, n_rays, grid)?;
@@ -494,7 +518,7 @@ pub fn star_dist3d(
     rays: &Rays,
     grid: [usize; 3],
 ) -> Result<Array4<f32>, GeometryError> {
-    if labels.len() != shape[0] * shape[1] * shape[2] {
+    if Some(labels.len()) != crate::element_count(&[shape[0], shape[1], shape[2]]) {
         return Err(GeometryError::ShapeMismatch);
     }
     let grid = _normalize_grid::<3>(&grid)?;
@@ -502,9 +526,17 @@ pub fn star_dist3d(
     let height = shape[1];
     let width = shape[2];
     let n_rays = rays.vertices.len();
-    let out_depth = (depth - 1) / grid[0] + 1;
-    let out_height = (height - 1) / grid[1] + 1;
-    let out_width = (width - 1) / grid[2] + 1;
+    let out_depth = depth.div_ceil(grid[0]);
+    let out_height = height.div_ceil(grid[1]);
+    let out_width = width.div_ceil(grid[2]);
+    check_array_shape(&[out_depth, out_height, out_width, n_rays])?;
+    if rays
+        .vertices
+        .iter()
+        .any(|ray| ray.iter().any(|d| !d.is_finite()) || *ray == [0.; 3])
+    {
+        return Err(GeometryError::InvalidRay);
+    }
     let mut dst = Array4::<f32>::zeros((out_depth, out_height, out_width, n_rays));
     for i in 0..out_depth {
         for j in 0..out_height {
@@ -524,9 +556,13 @@ pub fn star_dist3d(
                         let mut y = 0.0f32;
                         let mut z = 0.0f32;
                         loop {
+                            let before = (x, y, z);
                             x += dx;
                             y += dy;
                             z += dz;
+                            if before == (x, y, z) {
+                                return Err(GeometryError::InvalidRay);
+                            }
                             let ii = ((i * grid[0]) as f32 + z).round() as isize;
                             let jj = ((j * grid[1]) as f32 + y).round() as isize;
                             let kk = ((k * grid[2]) as f32 + x).round() as isize;
@@ -588,7 +624,7 @@ pub fn dist_to_coord3d(
     rays_vertices: &[[f32; 3]],
 ) -> Result<Array3<f32>, GeometryError> {
     let n_rays = rays_vertices.len();
-    if n_rays == 0 || dist.len() != points.len() * n_rays {
+    if n_rays == 0 || Some(dist.len()) != crate::element_count(&[points.len(), n_rays]) {
         return Err(GeometryError::DistShapeMismatch);
     }
     let mut coord = Array3::<f32>::zeros((points.len(), n_rays, 3));
@@ -603,6 +639,10 @@ pub fn dist_to_coord3d(
 }
 
 #[inline]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn inside_halfspace(
     z: f32,
     y: f32,
@@ -632,6 +672,10 @@ pub fn inside_halfspace(
 }
 
 #[inline]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn inside_tetrahedron(
     z: f32,
     y: f32,
@@ -680,6 +724,10 @@ struct HalfspaceDet {
 }
 
 #[inline]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 fn precompute_halfspace_det(
     az: f32,
     ay: f32,
@@ -845,6 +893,10 @@ pub fn inside_polyhedron_kernel(
     true
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn tetrahedron_volume(
     rz: f32,
     ry: f32,
@@ -1314,9 +1366,9 @@ pub fn intersect_sphere_isotropic(
 }
 
 pub fn intersect_bbox(box1: &[isize; 6], box2: &[isize; 6]) -> f32 {
-    let wz = 0isize.max(box1[1].min(box2[1]) - box1[0].max(box2[0])) as f32;
-    let wy = 0isize.max(box1[3].min(box2[3]) - box1[2].max(box2[2])) as f32;
-    let wx = 0isize.max(box1[5].min(box2[5]) - box1[4].max(box2[4])) as f32;
+    let wz = 0isize.max(box1[1].min(box2[1]).saturating_sub(box1[0].max(box2[0]))) as f32;
+    let wy = 0isize.max(box1[3].min(box2[3]).saturating_sub(box1[2].max(box2[2]))) as f32;
+    let wx = 0isize.max(box1[5].min(box2[5]).saturating_sub(box1[4].max(box2[4]))) as f32;
     wx * wy * wz
 }
 
@@ -1328,22 +1380,36 @@ pub fn polyhedron_bbox(
     if dist.len() != verts.len() {
         return Err(GeometryError::RayCountMismatch);
     }
+    if dist.is_empty() {
+        return Err(GeometryError::InvalidBounds);
+    }
     let mut z1 = isize::MAX;
-    let mut z2 = -1isize;
+    let mut z2 = isize::MIN;
     let mut y1 = isize::MAX;
-    let mut y2 = -1isize;
+    let mut y2 = isize::MIN;
     let mut x1 = isize::MAX;
-    let mut x2 = -1isize;
+    let mut x2 = isize::MIN;
     for j in 0..dist.len() {
         let z = center[0] + dist[j] * verts[j][0];
         let y = center[1] + dist[j] * verts[j][1];
         let x = center[2] + dist[j] * verts[j][2];
+        if [z, y, x]
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() >= isize::MAX as f32)
+        {
+            return Err(GeometryError::InvalidBounds);
+        }
         z1 = z1.min(z.round() as isize);
         z2 = z2.max(z.round() as isize);
         y1 = y1.min(y.round() as isize);
         y2 = y2.max(y.round() as isize);
         x1 = x1.min(x.round() as isize);
         x2 = x2.max(x.round() as isize);
+    }
+    for (lo, hi) in [(z1, z2), (y1, y2), (x1, x2)] {
+        hi.checked_sub(lo)
+            .and_then(|span| span.checked_add(1))
+            .ok_or(GeometryError::InvalidBounds)?;
     }
     Ok([z1, z2, y1, y2, x1, x2])
 }
@@ -1366,6 +1432,10 @@ pub fn polyhedron_polyverts(
     Ok(polyverts)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn render_polyhedron(
     dist: &[f32],
     center: &[f32; 3],
@@ -1385,7 +1455,15 @@ pub fn render_polyhedron(
     {
         return Err(GeometryError::RayCountMismatch);
     }
-    let mut rendered = vec![false; nz * ny * nx];
+    let len = crate::element_count(&[nz, ny, nx]).ok_or(GeometryError::ShapeMismatch)?;
+    if len == 0 {
+        return Ok(vec![]);
+    }
+    let mut rendered = Vec::new();
+    rendered
+        .try_reserve_exact(len)
+        .map_err(|_| GeometryError::ShapeMismatch)?;
+    rendered.resize(len, false);
     let tetrahedra = precompute_tetrahedron_planes(center, polyverts, faces);
     for z in 0..nz {
         for y in 0..ny {
@@ -1402,6 +1480,10 @@ pub fn render_polyhedron(
     Ok(rendered)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn overlap_render_polyhedron(
     dist: &[f32],
     center: &[f32; 3],
@@ -1414,7 +1496,8 @@ pub fn overlap_render_polyhedron(
     nx: usize,
     overlap_maximal: f32,
 ) -> Result<usize, GeometryError> {
-    if dist.len() != polyverts.len() || rendered.len() != nz * ny * nx {
+    if dist.len() != polyverts.len() || Some(rendered.len()) != crate::element_count(&[nz, ny, nx])
+    {
         return Err(GeometryError::RayCountMismatch);
     }
     if faces
@@ -1465,6 +1548,10 @@ pub(crate) fn overlap_render_polyhedron_precomputed(
     res
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn overlap_render_polyhedron_kernel(
     dist: &[f32],
     center: &[f32; 3],
@@ -1476,7 +1563,8 @@ pub fn overlap_render_polyhedron_kernel(
     ny: usize,
     nx: usize,
 ) -> Result<usize, GeometryError> {
-    if dist.len() != polyverts.len() || rendered.len() != nz * ny * nx {
+    if dist.len() != polyverts.len() || Some(rendered.len()) != crate::element_count(&[nz, ny, nx])
+    {
         return Err(GeometryError::RayCountMismatch);
     }
     if faces
@@ -1863,7 +1951,9 @@ pub fn dist_to_volume(
     rays: &Rays,
 ) -> Result<Array3<f32>, GeometryError> {
     let n_rays = rays.vertices.len();
-    if n_rays == 0 || dist.len() != shape[0] * shape[1] * shape[2] * n_rays {
+    if n_rays == 0
+        || Some(dist.len()) != crate::element_count(&[shape[0], shape[1], shape[2], n_rays])
+    {
         return Err(GeometryError::DistShapeMismatch);
     }
     if rays
@@ -1894,7 +1984,9 @@ pub fn dist_to_centroid(
     mode: CentroidMode,
 ) -> Result<Array4<f32>, GeometryError> {
     let n_rays = rays.vertices.len();
-    if n_rays == 0 || dist.len() != shape[0] * shape[1] * shape[2] * n_rays {
+    if n_rays == 0
+        || Some(dist.len()) != crate::element_count(&[shape[0], shape[1], shape[2], n_rays])
+    {
         return Err(GeometryError::DistShapeMismatch);
     }
     if rays
@@ -1932,7 +2024,7 @@ pub fn relabel_image_stardist3d(
     overlap_label: Option<i32>,
 ) -> Result<Array3<i32>, GeometryError> {
     let _ = verbose;
-    if lbl.len() != shape[0] * shape[1] * shape[2] {
+    if Some(lbl.len()) != crate::element_count(&[shape[0], shape[1], shape[2]]) {
         return Err(GeometryError::ShapeMismatch);
     }
     let dist_all = star_dist3d(lbl, shape, rays, grid)?;
@@ -1990,6 +2082,10 @@ pub fn relabel_image_stardist3d(
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn export_to_obj_file3d(
     dist: &[f32],
     points: &[[f32; 3]],
@@ -2003,7 +2099,7 @@ pub fn export_to_obj_file3d(
 ) -> Result<String, GeometryError> {
     let n_rays = rays_vertices.len();
     if n_rays == 0
-        || dist.len() != points.len() * n_rays
+        || Some(dist.len()) != crate::element_count(&[points.len(), n_rays])
         || rays_faces
             .iter()
             .any(|face| face.iter().any(|i| *i >= n_rays))
@@ -2070,6 +2166,10 @@ pub fn export_to_obj_file3d(
     Ok(obj_str)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn polyhedron_to_label(
     dist: &[f32],
     points: &[[f32; 3]],
@@ -2085,7 +2185,7 @@ pub fn polyhedron_to_label(
         return Ok(Array3::<i32>::zeros((shape[0], shape[1], shape[2])));
     }
     let n_rays = rays.vertices.len();
-    if n_rays == 0 || dist.len() != points.len() * n_rays {
+    if n_rays == 0 || Some(dist.len()) != crate::element_count(&[points.len(), n_rays]) {
         return Err(GeometryError::DistShapeMismatch);
     }
     if dist.iter().any(|v| *v <= 0.0) {
@@ -2098,15 +2198,15 @@ pub fn polyhedron_to_label(
     {
         return Err(GeometryError::RayCountMismatch);
     }
-    if let Some(prob) = prob {
-        if prob.len() != points.len() {
-            return Err(GeometryError::ProbShapeMismatch);
-        }
+    if let Some(prob) = prob
+        && prob.len() != points.len()
+    {
+        return Err(GeometryError::ProbShapeMismatch);
     }
-    if let Some(labels) = labels {
-        if labels.len() != points.len() {
-            return Err(GeometryError::LabelsShapeMismatch);
-        }
+    if let Some(labels) = labels
+        && labels.len() != points.len()
+    {
+        return Err(GeometryError::LabelsShapeMismatch);
     }
 
     let mut ind = Vec::new();
@@ -2353,7 +2453,7 @@ mod tests {
             faces: Vec::new(),
         };
         let mut labels = vec![0u16; 27];
-        labels[(1 * 3 + 1) * 3 + 1] = 1;
+        labels[(3 + 1) * 3 + 1] = 1;
         let dist = star_dist3d(&labels, [3, 3, 3], &rays, [1, 1, 1]).unwrap();
         for n in 0..6 {
             assert!((dist[[1, 1, 1, n]] - 1.0).abs() < 1e-6);
@@ -2380,7 +2480,7 @@ mod tests {
             faces: Vec::new(),
         };
         let mut labels = vec![0u16; 27];
-        labels[(1 * 3 + 1) * 3 + 1] = 1;
+        labels[(3 + 1) * 3 + 1] = 1;
         let native = star_dist3d(&labels, [3, 3, 3], &rays, [1, 1, 1]).unwrap();
         assert_eq!(
             _py_star_dist3d(&labels, [3, 3, 3], &rays, [1, 1, 1]).unwrap(),
@@ -2442,7 +2542,7 @@ mod tests {
             ],
         };
         let mut lbl = vec![0u16; 27];
-        lbl[(1 * 3 + 1) * 3 + 1] = 7;
+        lbl[(3 + 1) * 3 + 1] = 7;
         let labels = relabel_image_stardist3d(
             &lbl,
             [3, 3, 3],

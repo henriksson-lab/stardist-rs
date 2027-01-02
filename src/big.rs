@@ -51,6 +51,8 @@ pub struct Block {
     pub min_overlap: usize,
     pub context: usize,
     pub pred: Option<usize>,
+    /// Cached for blocks embedded in a BlockND, which has no 1D predecessor chain.
+    pub predecessor_write_end: Option<usize>,
     pub succ: Option<usize>,
     pub stride: usize,
     pub start: usize,
@@ -102,10 +104,12 @@ pub fn _grid_divisible(grid: usize, size: usize) -> Result<usize, BigError> {
     if grid == 0 {
         return Err(BigError::InvalidCoverParameters);
     }
-    if size % grid == 0 {
+    if size.is_multiple_of(grid) {
         Ok(size)
     } else {
-        Ok(size.div_ceil(grid) * grid)
+        size.div_ceil(grid)
+            .checked_mul(grid)
+            .ok_or(BigError::InvalidCoverParameters)
     }
 }
 
@@ -196,21 +200,38 @@ impl Polyhedron {
 
 impl Block {
     pub fn start(&self, blocks: &[Block]) -> Result<usize, BigError> {
-        if self.frozen || self.at_begin() {
-            Ok(self.start)
-        } else {
-            let pred = self.pred.ok_or(BigError::InvalidBlockChain)?;
-            let pred = blocks.get(pred).ok_or(BigError::InvalidBlockChain)?;
-            Ok(pred.start(blocks)? + pred.stride)
+        let mut current = self;
+        let mut offset = 0usize;
+        for _ in 0..=blocks.len() {
+            if current.frozen || current.at_begin() {
+                return current
+                    .start
+                    .checked_add(offset)
+                    .ok_or(BigError::InvalidBlockChain);
+            }
+            current = current
+                .pred
+                .and_then(|i| blocks.get(i))
+                .ok_or(BigError::InvalidBlockChain)?;
+            offset = offset
+                .checked_add(current.stride)
+                .ok_or(BigError::InvalidBlockChain)?;
         }
+        Err(BigError::InvalidBlockChain)
+    }
+    fn checked_stride(size: usize, min_overlap: usize, context: usize) -> Result<usize, BigError> {
+        size.checked_sub(min_overlap)
+            .and_then(|n| n.checked_sub(context)?.checked_sub(context))
+            .filter(|&n| n > 0)
+            .ok_or(BigError::InvalidCoverParameters)
     }
 
     pub fn end(&self) -> usize {
-        self.start + self.size
+        self.start.saturating_add(self.size)
     }
 
     pub fn succ_start(&self) -> usize {
-        self.start + self.stride
+        self.start.saturating_add(self.stride)
     }
 
     pub fn add_succ(blocks: &mut Vec<Block>, index: usize) -> Result<usize, BigError> {
@@ -223,8 +244,9 @@ impl Block {
             min_overlap: block.min_overlap,
             context: block.context,
             pred: Some(index),
+            predecessor_write_end: None,
             succ: None,
-            stride: block.size - (block.min_overlap + 2 * block.context),
+            stride: Self::checked_stride(block.size, block.min_overlap, block.context)?,
             start: block.succ_start(),
             frozen: false,
             extra_context_start: 0,
@@ -245,32 +267,33 @@ impl Block {
     }
 
     pub fn freeze(blocks: &mut [Block], index: usize) -> Result<(), BigError> {
-        let pred_frozen_or_begin = {
-            let block = blocks.get(index).ok_or(BigError::InvalidBlockChain)?;
-            !block.frozen
-                && (block.at_begin()
-                    || block
-                        .pred
-                        .and_then(|pred| blocks.get(pred))
-                        .map(|pred| pred.frozen)
-                        .unwrap_or(false))
-        };
-        if !pred_frozen_or_begin {
-            return Err(BigError::InvalidBlockChain);
-        }
-        let start = if blocks[index].at_begin() {
-            blocks[index].start
-        } else {
-            let pred = blocks[index].pred.ok_or(BigError::InvalidBlockChain)?;
-            blocks
-                .get(pred)
-                .ok_or(BigError::InvalidBlockChain)?
-                .succ_start()
-        };
-        blocks[index].start = start;
-        blocks[index].frozen = true;
-        if let Some(succ) = blocks[index].succ {
-            Self::freeze(blocks, succ)?;
+        let mut next = Some(index);
+        while let Some(index) = next {
+            let pred_frozen_or_begin = {
+                let block = blocks.get(index).ok_or(BigError::InvalidBlockChain)?;
+                !block.frozen
+                    && (block.at_begin()
+                        || block
+                            .pred
+                            .and_then(|pred| blocks.get(pred))
+                            .map(|pred| pred.frozen)
+                            .unwrap_or(false))
+            };
+            if !pred_frozen_or_begin {
+                return Err(BigError::InvalidBlockChain);
+            }
+            let start = if blocks[index].at_begin() {
+                blocks[index].start
+            } else {
+                let pred = blocks[index].pred.ok_or(BigError::InvalidBlockChain)?;
+                blocks
+                    .get(pred)
+                    .ok_or(BigError::InvalidBlockChain)?
+                    .succ_start()
+            };
+            blocks[index].start = start;
+            blocks[index].frozen = true;
+            next = blocks[index].succ;
         }
         Ok(())
     }
@@ -280,6 +303,9 @@ impl Block {
         let mut current = index;
         loop {
             let block = blocks.get(current).ok_or(BigError::InvalidBlockChain)?;
+            if chain.len() >= blocks.len() {
+                return Err(BigError::InvalidBlockChain);
+            }
             chain.push(current);
             if let Some(succ) = block.succ {
                 current = succ;
@@ -295,11 +321,12 @@ impl Block {
     }
 
     pub fn slice_crop_context(&self) -> Range<usize> {
-        self.context_start()..(self.size - self.context_end())
+        self.context_start()..(self.size.saturating_sub(self.context_end()))
     }
 
     pub fn slice_write(&self) -> Range<usize> {
-        (self.start + self.context_start())..(self.end() - self.context_end())
+        self.start.saturating_add(self.context_start())
+            ..self.end().saturating_sub(self.context_end())
     }
 
     pub fn is_responsible(&self, bbox: Range<usize>, blocks: &[Block]) -> Result<bool, BigError> {
@@ -307,11 +334,24 @@ impl Block {
         let bmax = bbox.end;
         let r_start = if self.at_begin() {
             0
+        } else if let Some(end) = self.predecessor_write_end {
+            end.checked_sub(self.slice_write().start)
+                .ok_or(BigError::InvalidBlockChain)?
         } else {
-            let pred = &blocks[self.pred.expect("non-begin block has predecessor")];
-            pred.overlap() - pred.context_end() - self.context_start()
+            let pred = self
+                .pred
+                .and_then(|i| blocks.get(i))
+                .ok_or(BigError::InvalidBlockChain)?;
+            pred.overlap()
+                .checked_sub(pred.context_end())
+                .and_then(|n| n.checked_sub(self.context_start()))
+                .ok_or(BigError::InvalidBlockChain)?
         };
-        let r_end = self.size - self.context_start() - self.context_end();
+        let r_end = self
+            .size
+            .checked_sub(self.context_start())
+            .and_then(|n| n.checked_sub(self.context_end()))
+            .ok_or(BigError::InvalidBlockChain)?;
         if !(bmin < bmax && bmax <= r_end) {
             return Err(BigError::InvalidBoundingBox);
         }
@@ -347,14 +387,14 @@ impl Block {
     }
 
     pub fn overlap(&self) -> usize {
-        self.size - self.stride
+        self.size.saturating_sub(self.stride)
     }
 
     pub fn context_start(&self) -> usize {
         if self.at_begin() {
             0
         } else {
-            self.context + self.extra_context_start
+            self.context.saturating_add(self.extra_context_start)
         }
     }
 
@@ -362,27 +402,38 @@ impl Block {
         if self.at_end() {
             0
         } else {
-            self.context + self.extra_context_end
+            self.context.saturating_add(self.extra_context_end)
         }
     }
 
     pub fn repr(&self, blocks: &[Block]) -> Result<String, BigError> {
         let start = self.start(blocks)?;
-        let end = start + self.size;
+        let end = start
+            .checked_add(self.size)
+            .ok_or(BigError::InvalidBlockChain)?;
         let context_start = self.context_start();
         let context_end = self.context_end();
-        let write_start = start + context_start;
-        let write_end = end - context_end;
+        let write_start = start
+            .checked_add(context_start)
+            .ok_or(BigError::InvalidBlockChain)?;
+        let write_end = end
+            .checked_sub(context_end)
+            .ok_or(BigError::InvalidBlockChain)?;
         let mut text = format!(
             "Block({start:03}:{end:03}, write={write_start:03}:{write_end:03}, size={context_start}+{}+{context_end}",
-            self.size - context_start - context_end
+            write_end
+                .checked_sub(write_start)
+                .ok_or(BigError::InvalidBlockChain)?
         );
         if let Some(succ) = self.succ {
             let succ = blocks.get(succ).ok_or(BigError::InvalidBlockChain)?;
             text.push_str(&format!(
                 ", overlap={}R/{}W",
                 self.overlap(),
-                self.overlap() - self.context_end() - succ.context_start()
+                self.overlap()
+                    .checked_sub(self.context_end())
+                    .and_then(|n| n.checked_sub(succ.context_start()))
+                    .ok_or(BigError::InvalidBlockChain)?
             ));
         }
         text.push(')');
@@ -396,7 +447,7 @@ impl Block {
         context: usize,
         grid: usize,
     ) -> Result<Vec<Block>, BigError> {
-        if !(min_overlap + 2 * context < block_size
+        if !(Self::checked_stride(block_size, min_overlap, context).is_ok()
             && block_size <= size
             && 0 < grid
             && grid <= block_size)
@@ -408,7 +459,7 @@ impl Block {
         let context = _grid_divisible(grid, context)?;
         let size_orig = size;
         let size = _grid_divisible(grid, size)?;
-        if !(block_size <= size && min_overlap + 2 * context < block_size) {
+        if !(block_size <= size && Self::checked_stride(block_size, min_overlap, context).is_ok()) {
             return Err(BigError::InvalidCoverParameters);
         }
 
@@ -422,6 +473,7 @@ impl Block {
             min_overlap: min_overlap_grid,
             context: context_grid,
             pred: None,
+            predecessor_write_end: None,
             succ: None,
             stride: block_size_grid - (min_overlap_grid + 2 * context_grid),
             start: 0,
@@ -439,6 +491,7 @@ impl Block {
                 min_overlap: min_overlap_grid,
                 context: context_grid,
                 pred: Some(pred),
+                predecessor_write_end: None,
                 succ: None,
                 stride,
                 start,
@@ -508,7 +561,13 @@ impl Block {
             {
                 return Err(BigError::InvalidCoverParameters);
             }
-            if blocks[i].slice_write().end - blocks[i + 1].slice_write().start < min_overlap {
+            if blocks[i]
+                .slice_write()
+                .end
+                .checked_sub(blocks[i + 1].slice_write().start)
+                .ok_or(BigError::InvalidCoverParameters)?
+                < min_overlap
+            {
                 return Err(BigError::InvalidCoverParameters);
             }
             if blocks[i].start % grid != 0 || blocks[i].end() % grid != 0 {
@@ -553,7 +612,7 @@ impl BlockND {
             let Some(index) = self.axes.iter().position(|a| *a == axis) else {
                 return Err(BigError::MissingAxis);
             };
-            blocks.push(&self.blocks[index]);
+            blocks.push(self.blocks.get(index).ok_or(BigError::DimensionMismatch)?);
         }
         Ok(blocks)
     }
@@ -592,7 +651,7 @@ impl BlockND {
         if slices.len() != shape.len() {
             return Err(BigError::SliceDimensionMismatch);
         }
-        if x.len() != shape.iter().product::<usize>() {
+        if Some(x.len()) != crate::element_count(shape) {
             return Err(BigError::ShapeMismatch);
         }
         for (slice, dim) in slices.iter().zip(shape) {
@@ -603,12 +662,14 @@ impl BlockND {
 
         let out_shape = slices
             .iter()
-            .map(|slice| slice.end - slice.start)
+            .map(|slice| slice.end.saturating_sub(slice.start))
             .collect::<Vec<_>>();
-        let out_len = out_shape.iter().product::<usize>();
+        let out_len = crate::element_count(&out_shape).ok_or(BigError::ShapeMismatch)?;
         let mut strides = vec![1usize; shape.len()];
         for i in (0..shape.len().saturating_sub(1)).rev() {
-            strides[i] = strides[i + 1] * shape[i + 1];
+            strides[i] = strides[i + 1]
+                .checked_mul(shape[i + 1])
+                .ok_or(BigError::ShapeMismatch)?;
         }
         let mut out = Vec::with_capacity(out_len);
         for out_index in 0..out_len {
@@ -635,7 +696,7 @@ impl BlockND {
         if slices.len() != shape.len() {
             return Err(BigError::SliceDimensionMismatch);
         }
-        if labels.len() != shape.iter().product::<usize>() {
+        if Some(labels.len()) != crate::element_count(shape) {
             return Err(BigError::ShapeMismatch);
         }
         for (slice, dim) in slices.iter().zip(shape) {
@@ -646,12 +707,14 @@ impl BlockND {
 
         let out_shape = slices
             .iter()
-            .map(|slice| slice.end - slice.start)
+            .map(|slice| slice.end.saturating_sub(slice.start))
             .collect::<Vec<_>>();
-        let out_len = out_shape.iter().product::<usize>();
+        let out_len = crate::element_count(&out_shape).ok_or(BigError::ShapeMismatch)?;
         let mut strides = vec![1usize; shape.len()];
         for i in (0..shape.len().saturating_sub(1)).rev() {
-            strides[i] = strides[i + 1] * shape[i + 1];
+            strides[i] = strides[i + 1]
+                .checked_mul(shape[i + 1])
+                .ok_or(BigError::ShapeMismatch)?;
         }
         let mut out = Vec::with_capacity(out_len);
         for out_index in 0..out_len {
@@ -680,8 +743,8 @@ impl BlockND {
         if slices.len() != shape.len() || slices.len() != labels_shape.len() {
             return Err(BigError::SliceDimensionMismatch);
         }
-        if x.len() != shape.iter().product::<usize>()
-            || labels.len() != labels_shape.iter().product::<usize>()
+        if Some(x.len()) != crate::element_count(shape)
+            || Some(labels.len()) != crate::element_count(labels_shape)
         {
             return Err(BigError::ShapeMismatch);
         }
@@ -694,15 +757,12 @@ impl BlockND {
 
         let mut x_strides = vec![1usize; shape.len()];
         for i in (0..shape.len().saturating_sub(1)).rev() {
-            x_strides[i] = x_strides[i + 1] * shape[i + 1];
+            x_strides[i] = x_strides[i + 1]
+                .checked_mul(shape[i + 1])
+                .ok_or(BigError::ShapeMismatch)?;
         }
-        let mut label_strides = vec![1usize; labels_shape.len()];
-        for i in (0..labels_shape.len().saturating_sub(1)).rev() {
-            label_strides[i] = label_strides[i + 1] * labels_shape[i + 1];
-        }
-
-        for label_index in 0..labels.len() {
-            if labels[label_index] <= 0 {
+        for (label_index, &label) in labels.iter().enumerate() {
+            if label <= 0 {
                 continue;
             }
             let mut rem = label_index;
@@ -712,7 +772,7 @@ impl BlockND {
                 rem /= labels_shape[axis];
                 dst_index += (slices[axis].start + coord) * x_strides[axis];
             }
-            x[dst_index] = labels[label_index];
+            x[dst_index] = label;
         }
         Ok(())
     }
@@ -744,7 +804,7 @@ impl BlockND {
         if ndim != 2 && ndim != 3 {
             return Err(BigError::WrongLabelDimension);
         }
-        if labels.len() != shape.iter().product::<usize>() {
+        if Some(labels.len()) != crate::element_count(shape) {
             return Err(BigError::ShapeMismatch);
         }
         if shape.len() != ndim {
@@ -753,7 +813,7 @@ impl BlockND {
         let crop_shape = self
             .slice_crop_context(axes)?
             .iter()
-            .map(|slice| slice.end - slice.start)
+            .map(|slice| slice.end.saturating_sub(slice.start))
             .collect::<Vec<_>>();
         if crop_shape != shape {
             return Err(BigError::ShapeMismatch);
@@ -864,10 +924,13 @@ impl BlockND {
             let is_coord_key = COORD_KEYS.contains(&key.as_str());
             let mut value_out = match value {
                 BigPolysValue::F32 { values, shape } if is_object_key => {
-                    if shape.is_empty() || values.len() != shape.iter().product::<usize>() {
+                    if shape.is_empty()
+                        || filtered_ind.len() > shape[0]
+                        || Some(values.len()) != crate::element_count(shape.as_ref())
+                    {
                         return Err(BigError::PolysShapeMismatch);
                     }
-                    let slab = shape[1..].iter().product::<usize>();
+                    let slab = crate::element_count(&shape[1..]).ok_or(BigError::ShapeMismatch)?;
                     let mut filtered = Vec::<f32>::with_capacity(filtered_ind.len() * slab);
                     for index in &filtered_ind {
                         if *index >= shape[0] {
@@ -883,10 +946,13 @@ impl BlockND {
                     }
                 }
                 BigPolysValue::I32 { values, shape } if is_object_key => {
-                    if shape.is_empty() || values.len() != shape.iter().product::<usize>() {
+                    if shape.is_empty()
+                        || filtered_ind.len() > shape[0]
+                        || Some(values.len()) != crate::element_count(shape.as_ref())
+                    {
                         return Err(BigError::PolysShapeMismatch);
                     }
-                    let slab = shape[1..].iter().product::<usize>();
+                    let slab = crate::element_count(&shape[1..]).ok_or(BigError::ShapeMismatch)?;
                     let mut filtered = Vec::<i32>::with_capacity(filtered_ind.len() * slab);
                     for index in &filtered_ind {
                         if *index >= shape[0] {
@@ -902,10 +968,13 @@ impl BlockND {
                     }
                 }
                 BigPolysValue::Usize { values, shape } if is_object_key => {
-                    if shape.is_empty() || values.len() != shape.iter().product::<usize>() {
+                    if shape.is_empty()
+                        || filtered_ind.len() > shape[0]
+                        || Some(values.len()) != crate::element_count(shape.as_ref())
+                    {
                         return Err(BigError::PolysShapeMismatch);
                     }
-                    let slab = shape[1..].iter().product::<usize>();
+                    let slab = crate::element_count(&shape[1..]).ok_or(BigError::ShapeMismatch)?;
                     let mut filtered = Vec::<usize>::with_capacity(filtered_ind.len() * slab);
                     for index in &filtered_ind {
                         if *index >= shape[0] {
@@ -921,10 +990,13 @@ impl BlockND {
                     }
                 }
                 BigPolysValue::Bool { values, shape } if is_object_key => {
-                    if shape.is_empty() || values.len() != shape.iter().product::<usize>() {
+                    if shape.is_empty()
+                        || filtered_ind.len() > shape[0]
+                        || Some(values.len()) != crate::element_count(shape.as_ref())
+                    {
                         return Err(BigError::PolysShapeMismatch);
                     }
-                    let slab = shape[1..].iter().product::<usize>();
+                    let slab = crate::element_count(&shape[1..]).ok_or(BigError::ShapeMismatch)?;
                     let mut filtered = Vec::<bool>::with_capacity(filtered_ind.len() * slab);
                     for index in &filtered_ind {
                         if *index >= shape[0] {
@@ -945,11 +1017,12 @@ impl BlockND {
                 if let BigPolysValue::F32 { values, shape } = &mut value_out {
                     if shape.len() < 2
                         || shape[1] != ndim
-                        || values.len() != shape.iter().product::<usize>()
+                        || Some(values.len()) != crate::element_count(shape.as_ref())
                     {
                         return Err(BigError::PolysCoordinateShapeMismatch);
                     }
-                    let stride_axis = shape[2..].iter().product::<usize>();
+                    let stride_axis =
+                        crate::element_count(&shape[2..]).ok_or(BigError::ShapeMismatch)?;
                     for (flat, value) in values.iter_mut().enumerate() {
                         let axis = (flat / stride_axis) % shape[1];
                         *value += starts[axis];
@@ -1012,30 +1085,30 @@ impl BlockND {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
+        let count = cover_1d
+            .iter()
+            .try_fold(1usize, |n, axis| n.checked_mul(axis.len()))
+            .ok_or(BigError::InvalidCoverParameters)?;
         let mut blocks_nd = Vec::new();
-        let mut current = Vec::<Block>::with_capacity(n);
-        fn product(
-            axis: usize,
-            axes: &[char],
-            cover_1d: &[Vec<Block>],
-            current: &mut Vec<Block>,
-            blocks_nd: &mut Vec<BlockND>,
-        ) {
-            if axis == cover_1d.len() {
-                blocks_nd.push(BlockND {
-                    id: blocks_nd.len(),
-                    blocks: current.clone(),
-                    axes: axes.to_vec(),
-                });
-                return;
+        blocks_nd
+            .try_reserve_exact(count)
+            .map_err(|_| BigError::InvalidCoverParameters)?;
+        for id in 0..count {
+            let mut cursor = id;
+            let mut blocks = Vec::with_capacity(n);
+            for axis in cover_1d.iter().rev() {
+                let mut block = axis[cursor % axis.len()].clone();
+                block.predecessor_write_end = block.pred.map(|i| axis[i].slice_write().end);
+                blocks.push(block);
+                cursor /= axis.len();
             }
-            for block in &cover_1d[axis] {
-                current.push(block.clone());
-                product(axis + 1, axes, cover_1d, current, blocks_nd);
-                current.pop();
-            }
+            blocks.reverse();
+            blocks_nd.push(BlockND {
+                id,
+                blocks,
+                axes: axes.clone(),
+            });
         }
-        product(0, &axes, &cover_1d, &mut current, &mut blocks_nd);
         Ok(blocks_nd)
     }
 }
@@ -1108,6 +1181,7 @@ mod tests {
             min_overlap: 4,
             context: 2,
             pred: None,
+            predecessor_write_end: None,
             succ: None,
             stride: 24,
             start: 0,

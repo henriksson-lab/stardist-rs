@@ -46,6 +46,10 @@ pub struct NonMaximumSuppressionSparse3D {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum NmsError {
+    #[error("could not start NMS worker: {0}")]
+    WorkerSpawn(String),
+    #[error("NMS worker failed")]
+    WorkerFailed,
     #[error("prob shape does not match provided shape")]
     ProbShapeMismatch,
     #[error("dist shape does not match prob shape and n_rays")]
@@ -72,16 +76,18 @@ pub fn _ind_prob_thresh(
     prob_thresh: f32,
     b: Option<&[[usize; 2]]>,
 ) -> Result<Vec<bool>, NmsError> {
-    let len = shape.iter().product::<usize>();
-    if prob.len() != len {
+    if Some(prob.len()) != crate::element_count(shape) {
         return Err(NmsError::ProbShapeMismatch);
     }
-    if let Some(b) = b {
-        if b.len() != shape.len() {
-            return Err(NmsError::ProbShapeMismatch);
-        }
+    if let Some(b) = b
+        && b.len() != shape.len()
+    {
+        return Err(NmsError::ProbShapeMismatch);
     }
 
+    if prob.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut ind_thresh = vec![false; prob.len()];
     for i in 0..prob.len() {
         ind_thresh[i] = prob[i] > prob_thresh;
@@ -91,8 +97,8 @@ pub fn _ind_prob_thresh(
         for i in (0..shape.len().saturating_sub(1)).rev() {
             stride[i] = stride[i + 1] * shape[i + 1];
         }
-        for flat in 0..prob.len() {
-            if !ind_thresh[flat] {
+        for (flat, chosen) in ind_thresh.iter_mut().enumerate() {
+            if !*chosen {
                 continue;
             }
             let mut keep = true;
@@ -105,12 +111,16 @@ pub fn _ind_prob_thresh(
                     break;
                 }
             }
-            ind_thresh[flat] = keep;
+            *chosen = keep;
         }
     }
     Ok(ind_thresh)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn _non_maximum_suppression_old(
     coord: &[f32],
     prob: &[f32],
@@ -126,10 +136,10 @@ pub fn _non_maximum_suppression_old(
     if n_rays < 3 {
         return Err(NmsError::TooFewRays);
     }
-    if prob.len() != shape[0] * shape[1] {
+    if Some(prob.len()) != crate::element_count(&[shape[0], shape[1]]) {
         return Err(NmsError::ProbShapeMismatch);
     }
-    if coord.len() != shape[0] * shape[1] * 2 * n_rays {
+    if Some(coord.len()) != crate::element_count(&[shape[0], shape[1], 2, n_rays]) {
         return Err(NmsError::DistShapeMismatch);
     }
     let _ = _normalize_grid::<2>(&grid)?;
@@ -229,6 +239,10 @@ pub fn _non_maximum_suppression_old(
     Ok(retained_points)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn non_maximum_suppression(
     dist: &[f32],
     prob: &[f32],
@@ -244,10 +258,10 @@ pub fn non_maximum_suppression(
     if n_rays < 3 {
         return Err(NmsError::TooFewRays);
     }
-    if prob.len() != shape[0] * shape[1] {
+    if Some(prob.len()) != crate::element_count(&[shape[0], shape[1]]) {
         return Err(NmsError::ProbShapeMismatch);
     }
-    if dist.len() != prob.len() * n_rays {
+    if Some(dist.len()) != crate::element_count(&[prob.len(), n_rays]) {
         return Err(NmsError::DistShapeMismatch);
     }
     let grid = _normalize_grid::<2>(&grid)?;
@@ -313,6 +327,10 @@ pub fn non_maximum_suppression(
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn non_maximum_suppression_sparse(
     dist: &[f32],
     prob: &[f32],
@@ -329,7 +347,7 @@ pub fn non_maximum_suppression_sparse(
     if prob.len() != points.len() {
         return Err(NmsError::ProbShapeMismatch);
     }
-    if dist.len() != points.len() * n_rays {
+    if Some(dist.len()) != crate::element_count(&[points.len(), n_rays]) {
         return Err(NmsError::DistShapeMismatch);
     }
 
@@ -386,6 +404,10 @@ pub fn non_maximum_suppression_sparse(
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn non_maximum_suppression_3d(
     dist: &[f32],
     prob: &[f32],
@@ -402,10 +424,10 @@ pub fn non_maximum_suppression_3d(
     if rays.vertices.len() < 3 {
         return Err(NmsError::TooFewRays);
     }
-    if prob.len() != shape[0] * shape[1] * shape[2] {
+    if Some(prob.len()) != crate::element_count(&[shape[0], shape[1], shape[2]]) {
         return Err(NmsError::ProbShapeMismatch);
     }
-    if dist.len() != prob.len() * rays.vertices.len() {
+    if Some(dist.len()) != crate::element_count(&[prob.len(), rays.vertices.len()]) {
         return Err(NmsError::DistShapeMismatch);
     }
     let grid = _normalize_grid::<3>(&grid)?;
@@ -483,6 +505,10 @@ pub fn non_maximum_suppression_3d(
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn non_maximum_suppression_3d_sparse(
     dist: &[f32],
     prob: &[f32],
@@ -500,7 +526,7 @@ pub fn non_maximum_suppression_3d_sparse(
     if prob.len() != points.len() {
         return Err(NmsError::ProbShapeMismatch);
     }
-    if dist.len() != points.len() * rays.vertices.len() {
+    if Some(dist.len()) != crate::element_count(&[points.len(), rays.vertices.len()]) {
         return Err(NmsError::DistShapeMismatch);
     }
 
@@ -559,6 +585,10 @@ pub fn non_maximum_suppression_3d_sparse(
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn non_maximum_suppression_3d_inds(
     dist: &[f32],
     points: &[[f32; 3]],
@@ -574,13 +604,13 @@ pub fn non_maximum_suppression_3d_inds(
     if n_rays < 3 {
         return Err(NmsError::TooFewRays);
     }
-    if dist.len() != n_polys * n_rays {
+    if Some(dist.len()) != crate::element_count(&[n_polys, n_rays]) {
         return Err(NmsError::DistShapeMismatch);
     }
-    if let Some(scores) = scores {
-        if scores.len() != n_polys {
-            return Err(NmsError::ScoresShapeMismatch);
-        }
+    if let Some(scores) = scores
+        && scores.len() != n_polys
+    {
+        return Err(NmsError::ScoresShapeMismatch);
     }
 
     if rays
@@ -689,112 +719,131 @@ pub fn non_maximum_suppression_3d_inds(
             for worker in 0..workers {
                 let start = j_start + worker * remaining / workers;
                 let end = j_start + (worker + 1) * remaining / workers;
-                handles.push(scope.spawn(move || {
-                    let mut local_suppressed = Vec::new();
-                    for j in start..end {
-                        if suppressed_ref[j] {
-                            continue;
-                        }
-                        if _use_kdtree {
-                            let dz = points_ref[i][0] - points_ref[j][0];
-                            let dy = points_ref[i][1] - points_ref[j][1];
-                            let dx = points_ref[i][2] - points_ref[j][2];
-                            if dz * dz + dy * dy + dx * dx
-                                > (max_dist + radius_outer_ref[i]).powi(2)
-                            {
+                let handle = std::thread::Builder::new().spawn_scoped(
+                    scope,
+                    move || -> Result<Vec<usize>, NmsError> {
+                        let mut local_suppressed = Vec::new();
+                        for j in start..end {
+                            if suppressed_ref[j] {
                                 continue;
                             }
-                        }
+                            if _use_kdtree {
+                                let dz = points_ref[i][0] - points_ref[j][0];
+                                let dy = points_ref[i][1] - points_ref[j][1];
+                                let dx = points_ref[i][2] - points_ref[j][2];
+                                if dz * dz + dy * dy + dx * dx
+                                    > (max_dist + radius_outer_ref[i]).powi(2)
+                                {
+                                    continue;
+                                }
+                            }
 
-                        let a_min = volumes_ref[i].min(volumes_ref[j]);
-                        let a_sphere_outer = if _use_gravity {
-                            intersect_sphere_gravity(
-                                radius_outer_gravity_ref[i],
-                                &points_ref[i],
-                                &poly_offset_gravity_ref[i],
-                                radius_outer_gravity_ref[j],
-                                &points_ref[j],
-                                &poly_offset_gravity_ref[j],
-                                &anisotropy,
-                            )
-                        } else {
-                            intersect_sphere_isotropic(
-                                radius_outer_isotropic_ref[i],
-                                &points_ref[i],
-                                radius_outer_isotropic_ref[j],
-                                &points_ref[j],
-                                &anisotropy,
-                            )
-                        };
-                        let mut a_inter =
-                            a_sphere_outer.min(intersect_bbox(&bbox_ref[i], &bbox_ref[j]));
-                        let mut iou = 1.0f32.min(a_inter / (a_min + 1.0e-10));
-                        if use_bbox && (a_inter < 1.0e-10 || iou <= thresh) {
-                            continue;
-                        }
+                            let a_min = volumes_ref[i].min(volumes_ref[j]);
+                            let a_sphere_outer = if _use_gravity {
+                                intersect_sphere_gravity(
+                                    radius_outer_gravity_ref[i],
+                                    &points_ref[i],
+                                    &poly_offset_gravity_ref[i],
+                                    radius_outer_gravity_ref[j],
+                                    &points_ref[j],
+                                    &poly_offset_gravity_ref[j],
+                                    &anisotropy,
+                                )
+                            } else {
+                                intersect_sphere_isotropic(
+                                    radius_outer_isotropic_ref[i],
+                                    &points_ref[i],
+                                    radius_outer_isotropic_ref[j],
+                                    &points_ref[j],
+                                    &anisotropy,
+                                )
+                            };
+                            let mut a_inter =
+                                a_sphere_outer.min(intersect_bbox(&bbox_ref[i], &bbox_ref[j]));
+                            let mut iou = 1.0f32.min(a_inter / (a_min + 1.0e-10));
+                            if use_bbox && (a_inter < 1.0e-10 || iou <= thresh) {
+                                continue;
+                            }
 
-                        a_inter = if _use_gravity {
-                            intersect_sphere_gravity(
-                                radius_inner_gravity_ref[i],
-                                &points_ref[i],
-                                &poly_offset_gravity_ref[i],
-                                radius_inner_gravity_ref[j],
-                                &points_ref[j],
-                                &poly_offset_gravity_ref[j],
-                                &anisotropy,
-                            )
-                        } else {
-                            intersect_sphere_isotropic(
-                                radius_inner_isotropic_ref[i],
-                                &points_ref[i],
-                                radius_inner_isotropic_ref[j],
-                                &points_ref[j],
-                                &anisotropy,
-                            )
-                        };
-                        iou = 0.0f32.max(a_inter / (a_min + 1.0e-10));
-                        if iou > thresh {
-                            local_suppressed.push(j);
-                            continue;
-                        }
+                            a_inter = if _use_gravity {
+                                intersect_sphere_gravity(
+                                    radius_inner_gravity_ref[i],
+                                    &points_ref[i],
+                                    &poly_offset_gravity_ref[i],
+                                    radius_inner_gravity_ref[j],
+                                    &points_ref[j],
+                                    &poly_offset_gravity_ref[j],
+                                    &anisotropy,
+                                )
+                            } else {
+                                intersect_sphere_isotropic(
+                                    radius_inner_isotropic_ref[i],
+                                    &points_ref[i],
+                                    radius_inner_isotropic_ref[j],
+                                    &points_ref[j],
+                                    &anisotropy,
+                                )
+                            };
+                            iou = 0.0f32.max(a_inter / (a_min + 1.0e-10));
+                            if iou > thresh {
+                                local_suppressed.push(j);
+                                continue;
+                            }
 
-                        let rendered = curr_rendered_ref.get_or_init(|| {
-                            render_polyhedron(
-                                curr_dist,
-                                &points_ref[i],
+                            let rendered = curr_rendered_ref
+                                .get_or_init(|| {
+                                    render_polyhedron(
+                                        curr_dist,
+                                        &points_ref[i],
+                                        &bbox_ref[i],
+                                        curr_polyverts,
+                                        faces_ref,
+                                        nz,
+                                        ny,
+                                        nx,
+                                    )
+                                })
+                                .as_ref()
+                                .map_err(Clone::clone)?;
+                            let a_inter_render = overlap_render_polyhedron_precomputed(
                                 &bbox_ref[i],
-                                curr_polyverts,
-                                faces_ref,
+                                &tetrahedra_ref[j],
+                                rendered,
                                 nz,
                                 ny,
                                 nx,
-                            )
-                            .expect("validated polyhedron should render")
-                        });
-                        let a_inter_render = overlap_render_polyhedron_precomputed(
-                            &bbox_ref[i],
-                            &tetrahedra_ref[j],
-                            rendered,
-                            nz,
-                            ny,
-                            nx,
-                            (a_min + 1.0e-10) * thresh,
-                        ) as f32;
-                        iou = a_inter_render / (a_min + 1.0e-10);
-                        if iou > thresh {
-                            local_suppressed.push(j);
+                                (a_min + 1.0e-10) * thresh,
+                            ) as f32;
+                            iou = a_inter_render / (a_min + 1.0e-10);
+                            if iou > thresh {
+                                local_suppressed.push(j);
+                            }
                         }
-                    }
-                    local_suppressed
-                }));
+                        Ok(local_suppressed)
+                    },
+                );
+                let failed = handle.is_err();
+                handles.push(handle);
+                if failed {
+                    break;
+                }
             }
 
+            // Join every started worker even on failure. Leaving one unjoined
+            // could propagate its panic from thread::scope.
             let mut merged = Vec::new();
+            let mut status = Ok(());
             for handle in handles {
-                merged.extend(handle.join().expect("nms worker panicked"));
+                let result = handle
+                    .map_err(|e| NmsError::WorkerSpawn(e.to_string()))
+                    .and_then(|h| h.join().map_err(|_| NmsError::WorkerFailed)?);
+                match result {
+                    Ok(indices) => merged.extend(indices),
+                    Err(err) => status = Err(err),
+                }
             }
-            merged
-        });
+            status.map(|()| merged)
+        })?;
 
         for j in suppressed_this_round {
             suppressed[j] = true;
@@ -817,13 +866,13 @@ pub fn non_maximum_suppression_inds(
         return Err(NmsError::TooFewRays);
     }
     let n_polys = points.len();
-    if dist.len() != n_polys * n_rays {
+    if Some(dist.len()) != crate::element_count(&[n_polys, n_rays]) {
         return Err(NmsError::DistShapeMismatch);
     }
-    if let Some(scores) = scores {
-        if scores.len() != n_polys {
-            return Err(NmsError::ScoresShapeMismatch);
-        }
+    if let Some(scores) = scores
+        && scores.len() != n_polys
+    {
+        return Err(NmsError::ScoresShapeMismatch);
     }
 
     let angle_pi = 2.0f32 * std::f32::consts::PI / n_rays as f32;
@@ -896,6 +945,10 @@ pub fn area_from_path(path: &[[f32; 2]]) -> f32 {
     0.5 * area.abs()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn bbox_intersect(
     bbox_a_x1: f32,
     bbox_a_x2: f32,
@@ -962,7 +1015,7 @@ mod tests {
         let n_rays = 4;
         let shape = [4, 4];
         let mut prob = vec![0.0f32; shape[0] * shape[1]];
-        prob[1 * shape[1] + 1] = 0.9;
+        prob[shape[1] + 1] = 0.9;
         prob[2 * shape[1] + 2] = 0.8;
         let mut coord = vec![0.0f32; shape[0] * shape[1] * 2 * n_rays];
         for point in [[1usize, 1usize], [2usize, 2usize]] {
@@ -997,8 +1050,8 @@ mod tests {
         let n_rays = 4;
         let shape = [3, 3];
         let mut prob = vec![0.0f32; shape[0] * shape[1]];
-        prob[1 * shape[1] + 1] = 0.9;
-        prob[1 * shape[1] + 2] = 0.8;
+        prob[shape[1] + 1] = 0.9;
+        prob[shape[1] + 2] = 0.8;
         let mut coord = vec![0.0f32; shape[0] * shape[1] * 2 * n_rays];
         for point in [[1usize, 1usize], [1usize, 2usize]] {
             let flat = point[0] * shape[1] + point[1];
@@ -1042,7 +1095,8 @@ mod tests {
 
     #[test]
     fn poly_intersection_area_matches_expected_cases() {
-        let cases: &[(&[[f32; 2]], &[[f32; 2]])] = &[
+        type PolygonSlice = [[f32; 2]];
+        let cases: &[(&PolygonSlice, &PolygonSlice)] = &[
             (
                 &[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
                 &[[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]],

@@ -8,9 +8,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stardist = StarDist3D::from_model_dir("assets/models/examples/3D_demo")?;
     let config = stardist.config.clone();
     let weights = load_keras_hdf5_weights("stardist/models/examples/3D_demo/weights_best.h5")?;
-    let model_cpu = stardist_rs::model::candle::StarDist3D::init(config.clone(), &cpu)
+    let model_cpu = stardist_rs::model::candle::StarDist3D::init(config.clone(), &cpu)?
         .load_keras_weights(&weights, &cpu)?;
-    let model_metal = stardist_rs::model::candle::StarDist3D::init(config, &metal)
+    let model_metal = stardist_rs::model::candle::StarDist3D::init(config, &metal)?
         .load_keras_weights(&weights, &metal)?;
 
     let input_len = 8 * 16 * 16;
@@ -23,24 +23,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cpu_layer = model_cpu
         .initial_7
         .as_ref()
-        .expect("missing initial_7")
+        .ok_or("missing initial_7")?
         .forward(&cpu_layer)?;
     metal_layer = model_metal
         .initial_7
         .as_ref()
-        .expect("missing initial_7")
+        .ok_or("missing initial_7")?
         .forward(&metal_layer)?;
     compare("initial_7", &cpu_layer, &metal_layer, &cpu)?;
 
     cpu_layer = model_cpu
         .initial_3
         .as_ref()
-        .expect("missing initial_3")
+        .ok_or("missing initial_3")?
         .forward(&cpu_layer)?;
     metal_layer = model_metal
         .initial_3
         .as_ref()
-        .expect("missing initial_3")
+        .ok_or("missing initial_3")?
         .forward(&metal_layer)?;
     compare("initial_3", &cpu_layer, &metal_layer, &cpu)?;
 

@@ -12,7 +12,7 @@ fn main() -> candle_core::Result<()> {
         let grads = result.backward()?;
         let actual = grads
             .get(x.as_tensor())
-            .unwrap()
+            .ok_or_else(|| candle_core::Error::Msg("missing input gradient".into()))?
             .flatten_all()?
             .to_vec1::<f32>()?;
         println!(
@@ -24,5 +24,6 @@ fn main() -> candle_core::Result<()> {
 }
 #[cfg(not(feature = "candle"))]
 fn main() {
-    panic!("enable candle");
+    eprintln!("enable --features candle");
+    std::process::exit(2);
 }

@@ -16,7 +16,6 @@ mod bench {
         weights::load_keras_hdf5_weights,
     };
 
-
     #[derive(Clone)]
     struct TensorFixture {
         shape: Vec<usize>,
@@ -61,7 +60,7 @@ mod bench {
         let device = Default::default();
         let stardist = StarDist2D::from_model_dir("assets/models/examples/2D_demo")?;
         let config = stardist.config.clone();
-        let model = stardist_rs::model::burn::StarDist2D::init(config.clone(), &device)
+        let model = stardist_rs::model::burn::StarDist2D::init(config.clone(), &device)?
             .load_keras_weights(
                 &load_keras_hdf5_weights(weights_path("2D_demo", "weights_best.h5"))?,
                 &device,
@@ -107,7 +106,7 @@ mod bench {
             true,
         )?;
         let postprocess_seconds = started.elapsed().as_secs_f64();
-        let labels = instances.labels.expect("labels requested");
+        let labels = instances.labels.ok_or("missing output labels")?;
         let rust_labels = labels.iter().copied().collect::<Vec<_>>();
 
         print_report(
@@ -165,7 +164,7 @@ mod bench {
         let device = Default::default();
         let stardist = StarDist3D::from_model_dir("assets/models/examples/3D_demo")?;
         let config = stardist.config.clone();
-        let model = stardist_rs::model::burn::StarDist3D::init(config.clone(), &device)
+        let model = stardist_rs::model::burn::StarDist3D::init(config.clone(), &device)?
             .load_keras_weights(
                 &load_keras_hdf5_weights(weights_path("3D_demo", "weights_best.h5"))?,
                 &device,
@@ -214,7 +213,7 @@ mod bench {
             PolyhedronRenderMode::Full,
         )?;
         let postprocess_seconds = started.elapsed().as_secs_f64();
-        let labels = instances.labels.expect("labels requested");
+        let labels = instances.labels.ok_or("missing output labels")?;
         let rust_labels = labels.iter().copied().collect::<Vec<_>>();
 
         print_report(
@@ -278,8 +277,7 @@ mod bench {
             }
         }
         let device = Default::default();
-        let input =
-            Tensor::<4>::from_data(TensorData::new(nchw, [1, 1, height, width]), &device);
+        let input = Tensor::<4>::from_data(TensorData::new(nchw, [1, 1, height, width]), &device);
         let outputs = model.forward(input);
         let prob_data = outputs.prob.into_data();
         let dist_data = outputs.dist.into_data();
@@ -382,9 +380,11 @@ mod bench {
     fn max_rss_kib() -> u64 {
         #[cfg(target_os = "macos")]
         {
-            let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+            // SAFETY: usage points to valid writable storage for one rusage.
             let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
             if rc == 0 {
+                // SAFETY: getrusage succeeded and populated the record.
                 let usage = unsafe { usage.assume_init() };
                 return (usage.ru_maxrss as u64) / 1024;
             }

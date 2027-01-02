@@ -2,6 +2,7 @@
 
 This is a Rust translation of [StarDist](https://github.com/stardist/stardist) - Object Detection with Star-convex Shapes
 
+* 2027-01-02 — 0.2.0 tracks [StarDist e80c6de70069](https://github.com/stardist/stardist/commit/e80c6de70069). Fixed label matching and multiclass indexing, added checked model and archive handling, and reran the CPU and CUDA comparisons. See [upstream bugs](UPSTREAM_BUGS.md) and [deviations](DEVIATIONS.md).
 * 2026-08-01: CI added
 * 2026-07-30: Replaced clipper with faster pure rust version
 * 2026-07-28: Speed now higher than original
@@ -32,7 +33,7 @@ By default, `stardist-rs` enables Burn CPU inference and pure-Rust HDF5 weight l
 
 ```toml
 [dependencies]
-stardist-rs = "0.1"
+stardist-rs = { git = "https://github.com/henriksson-lab/stardist-rs.git" }
 burn = { version = "0.23.0-pre.4", default-features = false, features = ["std", "train", "autodiff", "flex"] }
 ```
 
@@ -40,7 +41,7 @@ For Candle GPU inference instead:
 
 ```toml
 [dependencies]
-stardist-rs = { version = "0.1", default-features = false, features = ["candle-cuda", "hdf5"] }
+stardist-rs = { git = "https://github.com/henriksson-lab/stardist-rs.git", default-features = false, features = ["candle-cuda", "hdf5"] }
 candle-core = "0.11"
 ```
 
@@ -50,7 +51,7 @@ falling back to Burn CPU otherwise, compile both backends and use
 
 ```toml
 [dependencies]
-stardist-rs = { version = "0.1", features = ["candle-cuda"] }
+stardist-rs = { git = "https://github.com/henriksson-lab/stardist-rs.git", features = ["candle-cuda"] }
 ```
 
 ```rust
@@ -66,6 +67,10 @@ match stardist_rs::preferred_inference_backend() {
     }
 }
 ```
+
+When upgrading to 0.2.0, handle the `Result` from Burn and Candle `init` before calling `load_keras_weights`. Keras kernel conversion and several ray and label helpers also return errors on invalid input. Code constructing `Block` literals must supply `predecessor_write_end`. Exhaustive matches on model build and axis divisibility errors need to handle `InvalidDimensions`. Direct prediction rejects multi-tile requests. Use the callback interface for custom tiling.
+
+Cargo applies `[patch.crates-io]` only at the workspace root. To use the same Burn and Candle forks, copy the relevant patches from [Cargo.toml](Cargo.toml) to your root manifest.
 
 Runnable examples are available under `examples/`:
 
@@ -106,71 +111,41 @@ TensorFlow GPU. The
 `--features candle-cuda,hdf5` only when the CUDA toolkit is available. Pass
 `--cuda-home` to select a specific toolkit instead of the first `nvcc` on
 `PATH`; pass `--cuda-compute-cap` if the benchmark environment cannot query the
-driver directly. This checkout patches Candle through the
-`mahogny/candle` `stardist-integration` branch, which includes the Conv3d and
-CUDA sm75/Turing fixes needed for the local Quadro RTX 5000 benchmark.
+driver directly.
 
-Representative local 2D results on `assets/data/images/img2d.tif`.
-The Burn CPU row was refreshed on 2026-08-23 with the local Burn
-`0.22.0-pre.2` fork; the Candle rows are retained from the
-`geo-clipper-pure-rs` comparison run:
+Measured on 2027-01-02 on a Xeon Gold 6138 and Quadro RTX 5000 (sm75, CUDA 13.4, no cuDNN). Timings are indicative because the host was shared and compilation overlapped part of the run. These runs used Burn `8d15ad1d` and Candle `6d5141be` from the mahogny forks. The CUDA processes used temporary NVIDIA 620.70.06 libraries matching the loaded driver.
 
-| Backend/device | Python raw inference | Rust raw inference | Raw speed | Python sparse predict | Rust sparse predict | Sparse speed | Python postprocess | Rust postprocess | Post speed | Python peak RSS | Rust peak RSS | RSS | Parity |
+Python ran on CPU in every comparison, so CUDA rows also measure the change in hardware. Python raw inference is the mean of three runs. Rust raw inference and the other stages are single measurements. Totals add sparse prediction and postprocessing. Raw inference is already part of sparse prediction. Candle synchronizes the device before and after the raw forward pass. Peak RSS covers host memory only. Speed is Python time divided by Rust time, and RSS ratio is Rust divided by Python.
+
+#### 2D demo on `assets/data/images/img2d.tif`
+
+| Backend/device | Python raw inference | Rust raw inference | Raw speed | Python sparse predict | Rust sparse predict | Sparse speed | Python postprocess | Rust postprocess | Post speed | Python peak RSS | Rust peak RSS | RSS ratio | Parity |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Burn CPU | 0.291 s | 0.435 s | 1.50x slower | 0.205 s | 0.462 s | 2.25x slower | 1.157 s | 0.054 s | 21.6x faster | 1226.0 MiB | 261.0 MiB | 4.7x lower | labels exact; raw max diff `2.289e-5` |
-| Candle CPU | 0.288 s | 0.695 s | 2.42x slower | 0.182 s | 0.662 s | 3.64x slower | 0.295 s | 0.049 s | 6.1x faster | 1202.2 MiB | 281.3 MiB | 4.3x lower | labels exact; raw max diff `2.289e-5` |
-| Candle CUDA, Quadro RTX 5000 sm75 | 0.288 s | 0.049 s | 5.9x faster | 0.182 s | 0.098 s | 1.9x faster | 0.295 s | 0.047 s | 6.3x faster | 1202.2 MiB | 361.1 MiB | 3.3x lower | labels exact; raw max diff `4.578e-5` |
-
-For an end-to-end sparse prediction plus instance-label postprocess path:
+| Burn CPU | 0.301 s | 1.054 s | 0.29x | 0.176 s | 1.012 s | 0.17x | 1.077 s | 0.046 s | 23.29x | 1193.8 MiB | 124.3 MiB | 0.10x | Exact labels, max absolute errors 1.82e-06 (probability) and 3.81e-05 (distance) |
+| Candle CPU | 0.301 s | 0.372 s | 0.81x | 0.176 s | 0.352 s | 0.50x | 1.077 s | 0.046 s | 23.31x | 1193.8 MiB | 288.0 MiB | 0.24x | Exact labels, max absolute errors 1.04e-06 (probability) and 2.29e-05 (distance) |
+| Candle CUDA | 0.301 s | 0.067 s | 4.48x | 0.176 s | 0.091 s | 1.93x | 1.077 s | 0.046 s | 23.45x | 1193.8 MiB | 496.4 MiB | 0.42x | Exact labels, max absolute errors 2.00e-06 (probability) and 4.58e-05 (distance) |
 
 | Backend/device | Python total | Rust total | Total speed |
 | --- | ---: | ---: | ---: |
-| Burn CPU | 1.362 s | 0.516 s | 2.6x faster |
-| Candle CPU | 0.477 s | 0.710 s | 1.49x slower |
-| Candle CUDA, Quadro RTX 5000 sm75 | 0.477 s | 0.145 s | 3.3x faster |
+| Burn CPU | 1.254 s | 1.059 s | 1.18x |
+| Candle CPU | 1.254 s | 0.398 s | 3.15x |
+| Candle CUDA | 1.254 s | 0.137 s | 9.13x |
 
-These timings include TensorFlow/Python and Burn/Flex CPU behavior on this
-machine. Treat them as translation diagnostics, not portable performance
-claims.
+#### 3D demo on `assets/data/images/img3d.tif`
 
-The refreshed Burn CPU benchmark is slower than original StarDist for raw
-network inference and `predict_sparse` because the Burn/Flex CPU convolution
-path dominates the forward pass. A `perf record -g` run on
-`bench_burn_real_data 2d` attributed the largest samples to GEMM packing and
-FMA microkernels under `burn_flex::ops::conv::conv3d_impl`; Burn/Flex routes
-2D convolution through its generalized 3D im2col+GEMM implementation. Max-pool
-was visible but much smaller. Several Burn kernel/codegen experiments were
-rejected because they regressed this StarDist shape: raising the im2col tile
-size from 512 to 2048 increased raw inference to about 0.56 s and RSS to over
-400 MiB; extending the small-channel direct path to the first `1 -> 32`
-StarDist convolution increased raw inference to about 0.67 s; specializing the
-2D-expanded im2col loop increased raw inference to about 0.55-0.59 s; writing
-GEMM directly into the strided output tile increased raw inference to about
-0.59-0.61 s; storing flattened convolution weights in column-major GEMM layout
-to avoid repeated LHS packing increased raw inference to about 0.49-0.55 s and
-RSS to over 300 MiB; Burn/GEMM `x86-v4` and `target-cpu=native` builds did not
-improve the benchmark on the local Xeon Gold 6138. No regressing Burn kernel
-change is kept in this checkout.
-
-Representative local 3D results on `assets/data/images/img3d.tif`:
-
-| Backend/device | Python raw inference | Rust raw inference | Raw speed | Python sparse predict | Rust sparse predict | Sparse speed | Python postprocess | Rust postprocess | Post speed | Python peak RSS | Rust peak RSS | RSS | Parity |
+| Backend/device | Python raw inference | Rust raw inference | Raw speed | Python sparse predict | Rust sparse predict | Sparse speed | Python postprocess | Rust postprocess | Post speed | Python peak RSS | Rust peak RSS | RSS ratio | Parity |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Candle CUDA, Quadro RTX 5000 sm75 | 0.363 s | 0.110 s | 3.3x faster | 0.434 s | 0.202 s | 2.1x faster | 0.913 s | 0.529 s | 1.7x faster | 1282.9 MiB | 375.1 MiB | 3.4x lower | labels exact; raw prob max diff `7.15e-7`; raw dist max diff `1.34e-5` |
+| Candle CUDA | 0.299 s | 0.120 s | 2.50x | 0.366 s | 0.179 s | 2.04x | 0.683 s | 0.465 s | 1.47x | 1316.4 MiB | 499.9 MiB | 0.38x | Exact labels, max absolute errors 7.15e-07 (probability) and 1.34e-05 (distance) |
 
-For the same end-to-end sparse prediction plus instance-label postprocess path,
-3D Candle CUDA is 1.84x faster than the original Python code (1.347 s Python
-total, 0.731 s Rust total).
+| Backend/device | Python total | Rust total | Total speed |
+| --- | ---: | ---: | ---: |
+| Candle CUDA | 1.049 s | 0.644 s | 1.63x |
 
-The 3D CUDA row uses Candle's non-cuDNN CUDA Conv3d path on CUDA 12.8. The raw
-network path has parity. The Rust NMS path skips the local brute-force
-halfspace-intersection filter and goes directly from the cheap bounds to exact
-rendered overlap, because the original implementation uses Qhull for that
-filter.
+The 3D suppression step checks rendered overlap directly after the initial bounds checks. Python uses an additional Qhull filter. Label equality here applies to the demo volumes.
 
 ### Run the bundled 2D demo model with Burn
 
-The repository checkout includes the upstream StarDist demo config and weights under `stardist/models/examples`. The crates.io package includes the small configs/thresholds but intentionally excludes the large demo `.h5` weights; provide your own StarDist/Keras weights or use a full repository checkout for this example. Burn expects channels-first tensors, so a 2D grayscale image is shaped as `NCHW`.
+The Rust repository includes demo configs and thresholds under `assets/models/examples`. Obtain the corresponding `weights_best.h5` from the [upstream demo models](https://github.com/stardist/stardist/tree/e80c6de70069/stardist/models/examples) or provide compatible StarDist/Keras weights. Burn expects channels-first tensors, so a 2D grayscale image is shaped as `NCHW`.
 
 ```rust
 use burn::tensor::Tensor;
@@ -183,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config2D::from_json_file("assets/models/examples/2D_demo/config.json")?;
     let weights = load_keras_hdf5_weights("path/to/weights_best.h5")?;
 
-    let model = stardist_burn::StarDist2D::init(config, &device)
+    let model = stardist_burn::StarDist2D::init(config, &device)?
         .load_keras_weights(&weights, &device)?;
 
     // Replace this with normalized image pixels in NCHW order.
@@ -203,7 +178,7 @@ let config = stardist_rs::Config3D::from_json_file("assets/models/examples/3D_de
 let weights = stardist_rs::weights::load_keras_hdf5_weights(
     "path/to/3d_weights_best.h5",
 )?;
-let model = stardist_rs::model::burn::StarDist3D::init(config, &device)
+let model = stardist_rs::model::burn::StarDist3D::init(config, &device)?
     .load_keras_weights(&weights, &device)?;
 let image = burn::tensor::Tensor::<5>::zeros([1, 1, 8, 16, 16], &device);
 let outputs = model.forward(image);

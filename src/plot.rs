@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::matching::{MatchingCriterion, MatchingError, matching};
@@ -321,7 +322,7 @@ pub fn render_label(
 ) -> Result<Vec<[f32; 4]>, PlotError> {
     let height = lbl_shape[0];
     let width = lbl_shape[1];
-    if lbl.len() != height * width {
+    if Some(lbl.len()) != crate::element_count(&[height, width]) {
         return Err(PlotError::LabelShapeMismatch);
     }
     let alpha = alpha.clamp(0.0, 1.0);
@@ -331,7 +332,8 @@ pub fn render_label(
     if let Some(img) = img {
         match img {
             PlotImage::Gray { data, shape } => {
-                if shape != lbl_shape || data.len() != height * width {
+                if shape != lbl_shape || Some(data.len()) != crate::element_count(&[height, width])
+                {
                     return Err(PlotError::ImageShapeMismatch);
                 }
                 let mut min_value = f32::INFINITY;
@@ -359,7 +361,7 @@ pub fn render_label(
                     return Err(PlotError::ImageShapeMismatch);
                 }
                 let channels = shape[2];
-                if data.len() != height * width * channels {
+                if Some(data.len()) != crate::element_count(&[height, width, channels]) {
                     return Err(PlotError::ImageShapeMismatch);
                 }
                 let mut min_value = f32::INFINITY;
@@ -389,6 +391,13 @@ pub fn render_label(
         }
     }
 
+    let dense;
+    let lbl = if cmap.is_none() {
+        dense = dense_palette_labels(lbl);
+        dense.as_ref()
+    } else {
+        lbl
+    };
     let default_cmap;
     let colors = if let Some(cmap) = cmap {
         cmap
@@ -433,9 +442,12 @@ pub fn render_label(
                     }
                     let rr = row as isize + dr;
                     let cc = col as isize + dc;
-                    if rr < 0 || cc < 0 || rr >= height as isize || cc >= width as isize {
-                        boundary = true;
-                    } else if lbl[rr as usize * width + cc as usize] != lbl[i] {
+                    if rr < 0
+                        || cc < 0
+                        || rr >= height as isize
+                        || cc >= width as isize
+                        || lbl[rr as usize * width + cc as usize] != lbl[i]
+                    {
                         boundary = true;
                     }
                 }
@@ -451,6 +463,10 @@ pub fn render_label(
     Ok(im)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn render_label_pred(
     y_true: &[u32],
     y_pred: &[u32],
@@ -465,9 +481,14 @@ pub fn render_label_pred(
 ) -> Result<Vec<[f32; 4]>, PlotError> {
     let height = shape[0];
     let width = shape[1];
-    if y_true.len() != height * width || y_pred.len() != height * width {
+    if Some(y_true.len()) != crate::element_count(&[height, width])
+        || Some(y_pred.len()) != crate::element_count(&[height, width])
+    {
         return Err(PlotError::LabelShapeMismatch);
     }
+    let y_pred = dense_palette_labels(y_pred);
+    let y_true = dense_palette_labels(y_true);
+    let (y_pred, y_true) = (y_pred.as_ref(), y_true.as_ref());
     let res = matching(y_true, y_pred, Some(thresh), criterion, true)?;
     let matched_pairs = res
         .matched_pairs
@@ -534,7 +555,8 @@ pub fn render_label_pred(
                 data,
                 shape: img_shape,
             } => {
-                if img_shape != shape || data.len() != height * width {
+                if img_shape != shape || Some(data.len()) != crate::element_count(&[height, width])
+                {
                     return Err(PlotError::ImageShapeMismatch);
                 }
                 let mut min_value = f32::INFINITY;
@@ -565,7 +587,7 @@ pub fn render_label_pred(
                     return Err(PlotError::ImageShapeMismatch);
                 }
                 let channels = img_shape[2];
-                if data.len() != height * width * channels {
+                if Some(data.len()) != crate::element_count(&[height, width, channels]) {
                     return Err(PlotError::ImageShapeMismatch);
                 }
                 let mut min_value = f32::INFINITY;
@@ -643,6 +665,10 @@ pub fn _plot_polygon(
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the translated call signature"
+)]
 pub fn draw_polygons(
     coord: &[f32],
     coord_shape: [usize; 4],
@@ -657,10 +683,13 @@ pub fn draw_polygons(
     let width = coord_shape[1];
     let n_axes = coord_shape[2];
     let n_vertices = coord_shape[3];
-    if n_axes != 2 || coord.len() != height * width * n_axes * n_vertices {
+    if n_axes != 2
+        || Some(coord.len()) != crate::element_count(&[height, width, n_axes, n_vertices])
+    {
         return Err(PlotError::CoordShapeMismatch);
     }
-    if score_shape != [height, width] || score.len() != height * width {
+    if score_shape != [height, width] || Some(score.len()) != crate::element_count(&[height, width])
+    {
         return Err(PlotError::ScoreShapeMismatch);
     }
 
@@ -782,6 +811,24 @@ pub fn _draw_polygons(
     Ok(commands)
 }
 
+// A generated palette needs one color per distinct label, even for sparse IDs.
+fn dense_palette_labels(labels: &[u32]) -> Cow<'_, [u32]> {
+    if labels.iter().all(|&label| (label as usize) <= labels.len()) {
+        return Cow::Borrowed(labels);
+    }
+    let mut ids = BTreeMap::new();
+    ids.insert(0, 0);
+    Cow::Owned(
+        labels
+            .iter()
+            .map(|&label| {
+                let next = ids.len() as u32;
+                *ids.entry(label).or_insert(next)
+            })
+            .collect(),
+    )
+}
+
 pub fn match_labels(y0: &[u32], y: &[u32]) -> Result<Vec<u32>, MatchingError> {
     let res = matching(y0, y, Some(0.1), MatchingCriterion::Iou, true)?;
     let matched_pairs = res
@@ -810,17 +857,8 @@ pub fn match_labels(y0: &[u32], y: &[u32]) -> Result<Vec<u32>, MatchingError> {
         .copied()
         .collect::<Vec<_>>();
 
-    let max_matched0 = ind_matched0.iter().copied().max().unwrap_or(0);
     let matched0_set = ind_matched0.iter().copied().collect::<BTreeSet<_>>();
-    let mut leftover_labels = (1..max_matched0)
-        .filter(|label| !matched0_set.contains(label))
-        .collect::<BTreeSet<_>>();
-    if ind_unmatched.len() > leftover_labels.len() {
-        let n_extra = ind_unmatched.len() - leftover_labels.len();
-        for i in 0..n_extra {
-            leftover_labels.insert(max_matched0 + 1 + i as u32);
-        }
-    }
+    let leftover_labels = (1..=u32::MAX).filter(|label| !matched0_set.contains(label));
 
     let mut u = vec![0u32; y.len()];
     for (label0, label) in matched_pairs {
@@ -830,10 +868,10 @@ pub fn match_labels(y0: &[u32], y: &[u32]) -> Result<Vec<u32>, MatchingError> {
             }
         }
     }
-    for (label, label2) in ind_unmatched.iter().zip(leftover_labels.iter()) {
+    for (label, label2) in ind_unmatched.iter().zip(leftover_labels) {
         for (i, value) in y.iter().enumerate() {
             if value == label {
-                u[i] = *label2;
+                u[i] = label2;
             }
         }
     }

@@ -25,7 +25,7 @@ pub fn get_valid_inds(
     patch_size: &[usize],
     patch_filter: Option<&[bool]>,
 ) -> Result<Vec<Vec<usize>>, SamplePatchesError> {
-    if patch_size.len() != img_shape.len() {
+    if patch_size.is_empty() || patch_size.len() != img_shape.len() {
         return Err(SamplePatchesError::WrongPatchDimension);
     }
     if !patch_size
@@ -35,6 +35,8 @@ pub fn get_valid_inds(
     {
         return Err(SamplePatchesError::InvalidPatchSize);
     }
+    let image_len =
+        crate::element_count(img_shape).ok_or(SamplePatchesError::DataLengthMismatch)?;
     let n_dim = img_shape.len();
     let mut border_start = Vec::with_capacity(n_dim);
     let mut border_stop = Vec::with_capacity(n_dim);
@@ -45,17 +47,17 @@ pub fn get_valid_inds(
 
     let mut valid_inds = vec![Vec::<usize>::new(); n_dim];
     if let Some(patch_filter) = patch_filter {
-        if patch_filter.len() != img_shape.iter().product::<usize>() {
+        if patch_filter.len() != image_len {
             return Err(SamplePatchesError::PatchFilterShapeMismatch);
         }
         let mut coord = vec![0usize; n_dim];
-        for idx in 0..patch_filter.len() {
+        for (idx, &enabled) in patch_filter.iter().enumerate() {
             let mut rem = idx;
             for dim in (0..n_dim).rev() {
                 coord[dim] = rem % img_shape[dim];
                 rem /= img_shape[dim];
             }
-            if !patch_filter[idx] {
+            if !enabled {
                 continue;
             }
             let mut valid = true;
@@ -77,8 +79,10 @@ pub fn get_valid_inds(
             .zip(border_stop.iter())
             .map(|(start, stop)| stop - start)
             .product::<usize>();
-        for dim in 0..n_dim {
-            valid_inds[dim].reserve(n_valid);
+        for indices in &mut valid_inds {
+            indices
+                .try_reserve_exact(n_valid)
+                .map_err(|_| SamplePatchesError::DataLengthMismatch)?;
         }
         for flat in 0..n_valid {
             let mut rem = flat;
@@ -108,10 +112,11 @@ pub fn sample_patches(
     if datas.is_empty() {
         return Err(SamplePatchesError::ShapeMismatch);
     }
-    if patch_size.len() != data_shape.len() {
+    if patch_size.is_empty() || patch_size.len() != data_shape.len() {
         return Err(SamplePatchesError::WrongPatchDimension);
     }
-    let data_len = data_shape.iter().product::<usize>();
+    let data_len =
+        crate::element_count(data_shape).ok_or(SamplePatchesError::DataLengthMismatch)?;
     if datas.iter().any(|data| data.len() != data_len) {
         return Err(SamplePatchesError::DataLengthMismatch);
     }
@@ -141,20 +146,22 @@ pub fn sample_patches(
     if valid_inds.iter().any(|v| v.len() != n_valid) {
         return Err(SamplePatchesError::ValidIndsLengthMismatch);
     }
-    for point in 0..n_valid {
-        for dim in 0..data_shape.len() {
-            let r = valid_inds[dim][point];
-            let start = r as isize - (patch_size[dim] / 2) as isize;
-            let stop = r + patch_size[dim] - patch_size[dim] / 2;
-            if start < 0 || stop > data_shape[dim] {
-                return Err(SamplePatchesError::ValidIndsOutOfBounds);
-            }
+    for (dim, indices) in valid_inds.iter().enumerate() {
+        let half = patch_size[dim] / 2;
+        let last = data_shape[dim] - patch_size[dim] + half;
+        if indices.iter().any(|&r| r < half || r > last) {
+            return Err(SamplePatchesError::ValidIndsOutOfBounds);
         }
     }
-
+    let patch_len = patch_size.iter().product::<usize>();
+    let sample_len = patch_len
+        .checked_mul(n_samples)
+        .ok_or(SamplePatchesError::DataLengthMismatch)?;
     let replace = n_valid < n_samples;
     let mut state = seed;
-    let mut idx = Vec::<usize>::with_capacity(n_samples);
+    let mut idx = Vec::new();
+    idx.try_reserve_exact(n_samples)
+        .map_err(|_| SamplePatchesError::DataLengthMismatch)?;
     if replace {
         for _ in 0..n_samples {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -172,10 +179,12 @@ pub fn sample_patches(
         }
     }
 
-    let patch_len = patch_size.iter().product::<usize>();
     let mut res = Vec::with_capacity(datas.len());
     for data in datas {
-        let mut sampled = Vec::<f32>::with_capacity(n_samples * patch_len);
+        let mut sampled = Vec::new();
+        sampled
+            .try_reserve_exact(sample_len)
+            .map_err(|_| SamplePatchesError::DataLengthMismatch)?;
         for chosen in &idx {
             let mut patch_coord = vec![0usize; patch_size.len()];
             for flat in 0..patch_len {
@@ -215,7 +224,7 @@ mod tests {
     #[test]
     fn get_valid_inds_applies_patch_filter_inside_valid_border() {
         let mut filter = vec![false; 4 * 5];
-        filter[1 * 5 + 1] = true;
+        filter[5 + 1] = true;
         filter[2 * 5 + 2] = true;
         filter[0] = true;
         let inds = get_valid_inds(&[4, 5], &[3, 3], Some(&filter)).unwrap();

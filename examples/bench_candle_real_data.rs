@@ -60,7 +60,7 @@ mod bench {
         let device = device_from_arg(device_arg)?;
         let stardist = StarDist2D::from_model_dir("assets/models/examples/2D_demo")?;
         let config = stardist.config.clone();
-        let model = stardist_rs::model::candle::StarDist2D::init(config.clone(), &device)
+        let model = stardist_rs::model::candle::StarDist2D::init(config.clone(), &device)?
             .load_keras_weights(
                 &load_keras_hdf5_weights(weights_path("2D_demo", "weights_best.h5"))?,
                 &device,
@@ -77,8 +77,11 @@ mod bench {
             ),
             &device,
         )?;
+        // Exclude pending uploads and wait for the full forward pass.
+        device.synchronize()?;
         let started = Instant::now();
         let outputs = model.forward(&tensor)?;
+        device.synchronize()?;
         let inference_seconds = started.elapsed().as_secs_f64();
         let prob = tensor_to_vec(outputs.prob)?;
         let dist_nchw = tensor_to_vec(outputs.dist)?;
@@ -112,7 +115,7 @@ mod bench {
             true,
         )?;
         let postprocess_seconds = started.elapsed().as_secs_f64();
-        let labels = instances.labels.expect("labels requested");
+        let labels = instances.labels.ok_or("missing output labels")?;
         let rust_labels = labels.iter().copied().collect::<Vec<_>>();
 
         print_report(
@@ -171,7 +174,7 @@ mod bench {
         let device = device_from_arg(device_arg)?;
         let stardist = StarDist3D::from_model_dir("assets/models/examples/3D_demo")?;
         let config = stardist.config.clone();
-        let model = stardist_rs::model::candle::StarDist3D::init(config.clone(), &device)
+        let model = stardist_rs::model::candle::StarDist3D::init(config.clone(), &device)?
             .load_keras_weights(
                 &load_keras_hdf5_weights(weights_path("3D_demo", "weights_best.h5"))?,
                 &device,
@@ -189,8 +192,11 @@ mod bench {
             ),
             &device,
         )?;
+        // Exclude pending uploads and wait for the full forward pass.
+        device.synchronize()?;
         let started = Instant::now();
         let outputs = model.forward(&tensor)?;
+        device.synchronize()?;
         let inference_seconds = started.elapsed().as_secs_f64();
         let prob = tensor_to_vec(outputs.prob)?;
         let dist_ncdhw = tensor_to_vec(outputs.dist)?;
@@ -269,7 +275,7 @@ mod bench {
             PolyhedronRenderMode::Full,
         )?;
         let postprocess_seconds = started.elapsed().as_secs_f64();
-        let labels = instances.labels.expect("labels requested");
+        let labels = instances.labels.ok_or("missing output labels")?;
         let rust_labels = labels.iter().copied().collect::<Vec<_>>();
 
         print_report(
@@ -515,9 +521,11 @@ mod bench {
     fn max_rss_kib() -> u64 {
         #[cfg(target_os = "macos")]
         {
-            let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+            // SAFETY: usage points to valid writable storage for one rusage.
             let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
             if rc == 0 {
+                // SAFETY: getrusage succeeded and populated the record.
                 let usage = unsafe { usage.assume_init() };
                 return (usage.ru_maxrss as u64) / 1024;
             }
@@ -681,6 +689,10 @@ mod bench {
         out
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the translated call signature"
+    )]
     fn print_report(
         dimension: &str,
         device: &str,

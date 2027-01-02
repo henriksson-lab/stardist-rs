@@ -14,7 +14,7 @@ pub struct RaysJson {
     pub kwargs: RaysKwargs,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Default)]
 pub struct RaysKwargs {
     #[serde(default)]
     pub n: usize,
@@ -30,20 +30,6 @@ pub struct RaysKwargs {
     pub n_rays_z: usize,
     #[serde(default)]
     pub n_level: usize,
-}
-
-impl Default for RaysKwargs {
-    fn default() -> Self {
-        Self {
-            n: 0,
-            anisotropy: None,
-            vertices0: Vec::new(),
-            faces0: Vec::new(),
-            n_rays_x: 0,
-            n_rays_z: 0,
-            n_level: 0,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +67,12 @@ pub struct RaysGoldenSpiral {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RaysError {
+    #[error("invalid ray mesh dimensions or anisotropy")]
+    InvalidDimensions,
+    #[error("face vertex index is outside the vertex array")]
+    InvalidFace,
+    #[error("a concrete base polyhedron is required for subdivision")]
+    MissingBase,
     #[error("At least 4 points have to be given!")]
     TooFewPoints,
     #[error("unknown rays class {0}")]
@@ -89,7 +81,20 @@ pub enum RaysError {
     DistLengthMismatch,
 }
 
+pub type RayMesh = (Vec<[f32; 3]>, Vec<[usize; 3]>);
+fn validate_faces(n: usize, faces: &[[usize; 3]]) -> Result<(), RaysError> {
+    if faces.iter().flatten().any(|&v| v >= n) {
+        Err(RaysError::InvalidFace)
+    } else {
+        Ok(())
+    }
+}
+
 impl Rays {
+    pub fn is_empty(&self) -> bool {
+        self.vertices.is_empty()
+    }
+
     pub fn setup_vertices_faces(&self) -> (Vec<[f32; 3]>, Vec<[usize; 3]>) {
         (self.vertices.clone(), self.faces.clone())
     }
@@ -175,11 +180,12 @@ impl Rays {
 
     pub fn volume(&self, dist: Option<&[f32]>) -> Result<f32, RaysError> {
         let n_rays = self.vertices.len();
-        if let Some(dist) = dist {
-            if dist.len() != n_rays {
-                return Err(RaysError::DistLengthMismatch);
-            }
+        if let Some(dist) = dist
+            && dist.len() != n_rays
+        {
+            return Err(RaysError::DistLengthMismatch);
         }
+        validate_faces(self.vertices.len(), &self.faces)?;
         let mut d_sum = 0.0f32;
         for face in &self.faces {
             let d0 = dist.map(|dist| dist[face[0]]).unwrap_or(1.0);
@@ -211,6 +217,7 @@ impl Rays {
         if dist.len() != self.vertices.len() {
             return Err(RaysError::DistLengthMismatch);
         }
+        validate_faces(self.vertices.len(), &self.faces)?;
         let mut d_sum = 0.0f32;
         for face in &self.faces {
             let v0 = [
@@ -284,13 +291,22 @@ impl RaysCartesian {
         Self { n_rays_x, n_rays_z }
     }
 
-    pub fn setup_vertices_faces(&self) -> (Vec<[f32; 3]>, Vec<[usize; 3]>) {
+    pub fn setup_vertices_faces(&self) -> Result<RayMesh, RaysError> {
         let n_rays_x = self.n_rays_x;
         let n_rays_z = self.n_rays_z;
         let dphi = 2.0f32 * std::f32::consts::PI / n_rays_x as f32;
         let dtheta = std::f32::consts::PI / n_rays_z as f32;
 
-        let mut verts = Vec::with_capacity(n_rays_x * n_rays_z);
+        if n_rays_x == 0 || n_rays_z == 0 {
+            return Err(RaysError::InvalidDimensions);
+        }
+        let count = n_rays_x
+            .checked_mul(n_rays_z)
+            .ok_or(RaysError::InvalidDimensions)?;
+        let mut verts = Vec::new();
+        verts
+            .try_reserve_exact(count)
+            .map_err(|_| RaysError::InvalidDimensions)?;
         for mz in 0..n_rays_z {
             for mx in 0..n_rays_x {
                 let phi = mx as f32 * dphi;
@@ -312,7 +328,10 @@ impl RaysCartesian {
             }
         }
 
-        let mut faces = Vec::with_capacity((n_rays_z.saturating_sub(1)) * n_rays_x * 2);
+        let mut faces = Vec::new();
+        faces
+            .try_reserve_exact((count - n_rays_x) * 2)
+            .map_err(|_| RaysError::InvalidDimensions)?;
         for mz in 0..n_rays_z.saturating_sub(1) {
             for mx in 0..n_rays_x {
                 faces.push([
@@ -328,12 +347,12 @@ impl RaysCartesian {
             }
         }
 
-        (verts, faces)
+        Ok((verts, faces))
     }
 
-    pub fn into_rays(self) -> Rays {
-        let (vertices, faces) = self.setup_vertices_faces();
-        Rays {
+    pub fn into_rays(self) -> Result<Rays, RaysError> {
+        let (vertices, faces) = self.setup_vertices_faces()?;
+        Ok(Rays {
             name: "Rays_Cartesian".to_string(),
             kwargs: RaysKwargs {
                 n: 0,
@@ -346,7 +365,7 @@ impl RaysCartesian {
             },
             vertices,
             faces,
-        }
+        })
     }
 }
 
@@ -355,12 +374,12 @@ impl RaysSubDivide {
         Self { n_level }
     }
 
-    pub fn base_polyhedron(&self) -> (Vec<[f32; 3]>, Vec<[usize; 3]>) {
-        unimplemented!("Rays_SubDivide.base_polyhedron is abstract")
+    pub fn base_polyhedron(&self) -> Result<RayMesh, RaysError> {
+        Err(RaysError::MissingBase)
     }
 
-    pub fn setup_vertices_faces(&self) -> (Vec<[f32; 3]>, Vec<[usize; 3]>) {
-        let (verts0, faces0) = self.base_polyhedron();
+    pub fn setup_vertices_faces(&self) -> Result<RayMesh, RaysError> {
+        let (verts0, faces0) = self.base_polyhedron()?;
         self._recursive_split(verts0, faces0, self.n_level)
     }
 
@@ -369,19 +388,33 @@ impl RaysSubDivide {
         verts: Vec<[f32; 3]>,
         faces: Vec<[usize; 3]>,
         n_level: usize,
-    ) -> (Vec<[f32; 3]>, Vec<[usize; 3]>) {
-        if n_level <= 1 {
-            (verts, faces)
-        } else {
-            let (verts, faces) = RaysSubDivide::split(&verts, &faces);
-            self._recursive_split(verts, faces, n_level - 1)
+    ) -> Result<RayMesh, RaysError> {
+        validate_faces(verts.len(), &faces)?;
+        if faces.is_empty() {
+            return Ok((verts, faces));
         }
+        let levels =
+            u32::try_from(n_level.saturating_sub(1)).map_err(|_| RaysError::InvalidDimensions)?;
+        4usize
+            .checked_pow(levels)
+            .and_then(|n| n.checked_mul(faces.len()))
+            .and_then(|n| std::alloc::Layout::array::<[usize; 3]>(n).ok())
+            .ok_or(RaysError::InvalidDimensions)?;
+        let mut mesh = (verts, faces);
+        for _ in 0..levels {
+            mesh = Self::split(&mesh.0, &mesh.1)?;
+        }
+        Ok(mesh)
     }
 
-    pub fn split(verts0: &[[f32; 3]], faces0: &[[usize; 3]]) -> (Vec<[f32; 3]>, Vec<[usize; 3]>) {
+    pub fn split(verts0: &[[f32; 3]], faces0: &[[usize; 3]]) -> Result<RayMesh, RaysError> {
+        validate_faces(verts0.len(), faces0)?;
         let mut split_edges = Vec::<((usize, usize), usize)>::new();
         let mut verts = verts0.to_vec();
-        let mut faces = Vec::with_capacity(faces0.len() * 4);
+        let mut faces = Vec::new();
+        faces
+            .try_reserve_exact(faces0.len() * 4)
+            .map_err(|_| RaysError::InvalidDimensions)?;
 
         for face in faces0 {
             let v1 = face[0];
@@ -451,7 +484,7 @@ impl RaysSubDivide {
             faces.push([ind1, ind2, ind3]);
         }
 
-        (verts, faces)
+        Ok((verts, faces))
     }
 }
 
@@ -471,14 +504,14 @@ impl RaysTetra {
         (verts, faces)
     }
 
-    pub fn setup_vertices_faces(&self) -> (Vec<[f32; 3]>, Vec<[usize; 3]>) {
+    pub fn setup_vertices_faces(&self) -> Result<RayMesh, RaysError> {
         let (verts0, faces0) = self.base_polyhedron();
         RaysSubDivide::new(self.n_level)._recursive_split(verts0, faces0, self.n_level)
     }
 
-    pub fn into_rays(self) -> Rays {
-        let (vertices, faces) = self.setup_vertices_faces();
-        Rays {
+    pub fn into_rays(self) -> Result<Rays, RaysError> {
+        let (vertices, faces) = self.setup_vertices_faces()?;
+        Ok(Rays {
             name: "Rays_Tetra".to_string(),
             kwargs: RaysKwargs {
                 n: 0,
@@ -491,7 +524,7 @@ impl RaysTetra {
             },
             vertices,
             faces,
-        }
+        })
     }
 }
 
@@ -522,14 +555,14 @@ impl RaysOcto {
         (verts, faces)
     }
 
-    pub fn setup_vertices_faces(&self) -> (Vec<[f32; 3]>, Vec<[usize; 3]>) {
+    pub fn setup_vertices_faces(&self) -> Result<RayMesh, RaysError> {
         let (verts0, faces0) = self.base_polyhedron();
         RaysSubDivide::new(self.n_level)._recursive_split(verts0, faces0, self.n_level)
     }
 
-    pub fn into_rays(self) -> Rays {
-        let (vertices, faces) = self.setup_vertices_faces();
-        Rays {
+    pub fn into_rays(self) -> Result<Rays, RaysError> {
+        let (vertices, faces) = self.setup_vertices_faces()?;
+        Ok(Rays {
             name: "Rays_Octo".to_string(),
             kwargs: RaysKwargs {
                 n: 0,
@@ -542,7 +575,7 @@ impl RaysOcto {
             },
             vertices,
             faces,
-        }
+        })
     }
 }
 
@@ -550,6 +583,11 @@ impl RaysGoldenSpiral {
     pub fn new(n: usize, anisotropy: Option<[f32; 3]>) -> Result<Self, RaysError> {
         if n < 4 {
             return Err(RaysError::TooFewPoints);
+        }
+        if anisotropy.is_some_and(|a| a.iter().any(|&v| !v.is_finite() || v <= 0.))
+            || std::alloc::Layout::array::<[f32; 3]>(n).is_err()
+        {
+            return Err(RaysError::InvalidDimensions);
         }
         Ok(Self { n, anisotropy })
     }
@@ -617,7 +655,7 @@ impl RaysGoldenSpiral {
             }
         }
 
-        let faces = reorder_faces(&verts, &faces);
+        let faces = reorder_valid_faces(&verts, &faces);
         for vert in &mut verts {
             let norm = (vert[0].powi(2) + vert[1].powi(2) + vert[2].powi(2)).sqrt();
             vert[0] /= norm;
@@ -651,19 +689,28 @@ pub fn rays_from_json(d: &RaysJson) -> Result<Rays, RaysError> {
     if d.name == "Rays_GoldenSpiral" {
         Ok(RaysGoldenSpiral::new(d.kwargs.n, d.kwargs.anisotropy)?.into_rays())
     } else if d.name == "Rays_Explicit" {
+        validate_faces(d.kwargs.vertices0.len(), &d.kwargs.faces0)?;
         Ok(RaysExplicit::new(d.kwargs.vertices0.clone(), d.kwargs.faces0.clone()).into_rays())
     } else if d.name == "Rays_Cartesian" {
-        Ok(RaysCartesian::new(d.kwargs.n_rays_x, d.kwargs.n_rays_z).into_rays())
+        RaysCartesian::new(d.kwargs.n_rays_x, d.kwargs.n_rays_z).into_rays()
     } else if d.name == "Rays_Tetra" {
-        Ok(RaysTetra::new(d.kwargs.n_level).into_rays())
+        RaysTetra::new(d.kwargs.n_level).into_rays()
     } else if d.name == "Rays_Octo" {
-        Ok(RaysOcto::new(d.kwargs.n_level).into_rays())
+        RaysOcto::new(d.kwargs.n_level).into_rays()
     } else {
         Err(RaysError::UnknownRaysClass(d.name.clone()))
     }
 }
 
-pub fn reorder_faces(verts: &[[f32; 3]], faces: &[[usize; 3]]) -> Vec<[usize; 3]> {
+pub fn reorder_faces(
+    verts: &[[f32; 3]],
+    faces: &[[usize; 3]],
+) -> Result<Vec<[usize; 3]>, RaysError> {
+    validate_faces(verts.len(), faces)?;
+    Ok(reorder_valid_faces(verts, faces))
+}
+
+fn reorder_valid_faces(verts: &[[f32; 3]], faces: &[[usize; 3]]) -> Vec<[usize; 3]> {
     let mut reordered = Vec::with_capacity(faces.len());
     for face in faces {
         let a = verts[face[0]];
@@ -712,7 +759,7 @@ mod tests {
 
     #[test]
     fn cartesian_rays_match_python_counts_and_poles() {
-        let rays = RaysCartesian::new(4, 3).into_rays();
+        let rays = RaysCartesian::new(4, 3).into_rays().unwrap();
         assert_eq!(rays.vertices.len(), 12);
         assert_eq!(rays.faces.len(), 16);
         assert!((rays.vertices[0][0] - 1.0).abs() < 1.0e-6);
@@ -723,7 +770,7 @@ mod tests {
 
     #[test]
     fn rays_base_sequence_and_repr_methods_match_python_shape() {
-        let cartesian = RaysCartesian::new(4, 3).into_rays();
+        let cartesian = RaysCartesian::new(4, 3).into_rays().unwrap();
         assert_eq!(cartesian.len(), 12);
         assert_eq!(cartesian.get(0), Some(cartesian.vertices[0]));
         assert_eq!(cartesian.get(12), None);
@@ -743,7 +790,7 @@ mod tests {
         let anisotropic_weights = cartesian.dist_loss_weights(Some([2.0, 1.0, 1.0]));
         assert!((anisotropic_weights[0] - 2.0).abs() < 1e-6);
 
-        let tetra = RaysTetra::new(2).into_rays();
+        let tetra = RaysTetra::new(2).into_rays().unwrap();
         assert_eq!(tetra.repr(), "Rays_Tetra_n_level_2");
 
         let golden = RaysGoldenSpiral::new(4, Some([2.0, 1.0, 0.5]))
@@ -757,8 +804,8 @@ mod tests {
 
     #[test]
     fn subdivide_split_matches_original_counts() {
-        let tetra = RaysTetra::new(2).into_rays();
-        let octo = RaysOcto::new(2).into_rays();
+        let tetra = RaysTetra::new(2).into_rays().unwrap();
+        let octo = RaysOcto::new(2).into_rays().unwrap();
         assert_eq!(tetra.vertices.len(), 10);
         assert_eq!(tetra.faces.len(), 16);
         assert_eq!(octo.vertices.len(), 18);
@@ -804,7 +851,10 @@ mod tests {
     fn reorder_faces_flips_positive_determinants_like_python() {
         let verts = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let faces = vec![[0, 1, 2], [2, 1, 0]];
-        assert_eq!(reorder_faces(&verts, &faces), vec![[2, 1, 0], [2, 1, 0]]);
+        assert_eq!(
+            reorder_faces(&verts, &faces).unwrap(),
+            vec![[2, 1, 0], [2, 1, 0]]
+        );
     }
 
     #[test]
@@ -860,7 +910,7 @@ mod tests {
         assert_eq!(rays.faces.len(), 4);
         let expected = [
             [-1.0, 0.0, 0.0],
-            [-0.3333334, 0.6368584, -0.6951980],
+            [-0.3333334, 0.6368584, -0.695_198],
             [0.3333334, -0.9391991, 0.0824258],
         ];
         for (actual, expected) in rays.vertices.iter().take(3).zip(expected) {
@@ -886,7 +936,7 @@ mod tests {
         let rays = RaysGoldenSpiral::new(10, None).unwrap().into_rays();
         let dist = vec![1.0; rays.vertices.len()];
         assert!((rays.volume(Some(&dist)).unwrap() - 2.0228531).abs() < 1e-5);
-        assert!((rays.surface(&dist).unwrap() - 8.6687736).abs() < 1e-5);
+        assert!((rays.surface(&dist).unwrap() - 8.668_774).abs() < 1e-5);
     }
 
     #[test]

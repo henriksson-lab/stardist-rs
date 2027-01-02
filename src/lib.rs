@@ -107,3 +107,8 @@ pub use utils::{
     optimize_threshold, path_absolute, polyroi_bytearray, sample_points,
 };
 pub use weights::{KerasWeight, KerasWeights};
+
+/// Element count for a row-major buffer, rejecting dimensions that overflow.
+pub(crate) fn element_count(shape: &[usize]) -> Option<usize> {
+    shape.iter().copied().try_fold(1usize, usize::checked_mul)
+}
